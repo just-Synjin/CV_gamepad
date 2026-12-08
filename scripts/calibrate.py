@@ -4,7 +4,8 @@ The window asks for one pose at a time, for both hands at once: first a
 relaxed open hand, then each finger bent on its own. Every pose has a
 "get ready" pause (frames of the transition are not used) and then about
 1.5 s of recording. The median bend of every finger is saved to
-<calibration_dir>/<user>.yaml.
+<calibration_dir>/<user>.yaml, and the raw landmarks of every recorded frame
+to <user>_raw.npz, so new features can be tested later on the same data.
 
 Run:  uv run python scripts/calibrate.py [--user NAME] [--config config.yaml]
 Keys: SPACE starts, q or Esc aborts without saving.
@@ -16,12 +17,13 @@ from collections import defaultdict
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from gamepad.calibration import NEUTRAL, Calibration, HandCalibration, calibration_path
 from gamepad.config import DEFAULT_CONFIG, load_config
 from gamepad.features import Finger, compute_features
 from gamepad.overlay import GREEN, RED, WHITE, YELLOW, draw_hand, put_banner, put_text
-from gamepad.tracking import HandTracker
+from gamepad.tracking import HandTracker, image_size
 
 STEPS = [
     (NEUTRAL, "Relax both hands: open, palms to the camera"),
@@ -38,7 +40,7 @@ MIN_MARGIN = 30.0  # degrees between relaxed and bent; less = warn
 
 
 def build_calibration(samples: dict) -> tuple[Calibration, list[str]]:
-    """samples[pose][side] = list of {finger: bend} dicts, one per frame.
+    """samples[pose][side] = list of HandFeatures, one per frame.
 
     The median is used instead of the mean: one frame where MediaPipe got
     the hand wrong would shift a mean, but not a median."""
@@ -49,7 +51,7 @@ def build_calibration(samples: dict) -> tuple[Calibration, list[str]]:
             problems.append(f"{side} hand: not enough frames in {', '.join(missing)}, hand not calibrated")
             continue
         poses = {
-            pose: {f: statistics.median(frame[f] for frame in samples[pose][side]) for f in Finger}
+            pose: {f: statistics.median(feat.bend[f] for feat in samples[pose][side]) for f in Finger}
             for pose, _ in STEPS
         }
         hands[side] = HandCalibration(poses)
@@ -73,6 +75,7 @@ def main() -> None:
     cfg = load_config(args.config)
 
     samples = defaultdict(lambda: defaultdict(list))  # samples[pose][side] -> list
+    raw = defaultdict(list)  # raw["index_R_world"] -> list of (21, 3) arrays
     step = -1          # -1 = waiting for SPACE
     step_start = 0.0
     finished = False
@@ -95,8 +98,10 @@ def main() -> None:
                     put_text(frame, "RECORDING - hold still", (10, 70), 0.8, RED, 2)
                     for side, hand in tf.hands.items():
                         feat = compute_features(hand.image_points, hand.world_points,
-                                                side, tracker.mirrored)
-                        samples[pose][side].append(feat.bend)
+                                                side, tracker.mirrored, image_size(frame))
+                        samples[pose][side].append(feat)
+                        raw[f"{pose}_{side}_image"].append(hand.image_points)
+                        raw[f"{pose}_{side}_world"].append(hand.world_points)
                 else:
                     step += 1
                     step_start = tf.timestamp
@@ -127,7 +132,10 @@ def main() -> None:
     print_summary(calibration)
     path = calibration_path(cfg, args.user)
     calibration.save(path)
-    print(f"\nSaved {path}")
+    raw_path = path.with_name(f"{path.stem}_raw.npz")
+    # One array of shape (frames, 21, 3) per pose, hand and coordinate type.
+    np.savez_compressed(raw_path, **{k: np.stack(v) for k, v in raw.items()})
+    print(f"\nSaved {path}\nSaved {raw_path}")
 
 
 if __name__ == "__main__":

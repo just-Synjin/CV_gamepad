@@ -45,6 +45,11 @@ def create_landmarker(model_path: Path, ht_cfg: dict) -> vision.HandLandmarker:
     return vision.HandLandmarker.create_from_options(options)
 
 
+def image_size(frame: np.ndarray) -> tuple[int, int]:
+    """(width, height) of an OpenCV frame (its shape is height, width, channels)."""
+    return frame.shape[1], frame.shape[0]
+
+
 def to_array(landmarks) -> np.ndarray:
     """MediaPipe landmark list -> numpy array of shape (21, 3)."""
     return np.array([(p.x, p.y, p.z) for p in landmarks], dtype=np.float64)

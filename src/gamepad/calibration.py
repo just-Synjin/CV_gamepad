@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 
 from gamepad.config import resolve_path
-from gamepad.features import Finger
+from gamepad.features import FEATURE_VERSION, Finger
 
 NEUTRAL = "neutral"
 POSES = [NEUTRAL] + [f.value for f in Finger]
@@ -42,10 +42,13 @@ class Calibration:
 
     def save(self, path: Path) -> None:
         data = {
+            "feature_version": FEATURE_VERSION,
             "created": self.created or time.strftime("%Y-%m-%d %H:%M"),
             "hands": {
-                side: {pose: {f.value: round(v, 1) for f, v in values.items()}
-                       for pose, values in hand.poses.items()}
+                side: {
+                    "poses": {pose: {f.value: round(v, 1) for f, v in values.items()}
+                              for pose, values in hand.poses.items()},
+                }
                 for side, hand in self.hands.items()
             },
         }
@@ -57,10 +60,17 @@ class Calibration:
     def load(cls, path: Path) -> "Calibration":
         with path.open(encoding="utf-8") as f:
             data = yaml.safe_load(f)
+        version = data.get("feature_version", 1)
+        if version != FEATURE_VERSION:
+            raise ValueError(
+                f"{path} was made with feature version {version}, the code uses "
+                f"{FEATURE_VERSION}. Run scripts/calibrate.py again.")
         hands = {
-            side: HandCalibration({pose: {Finger(k): float(v) for k, v in values.items()}
-                                   for pose, values in poses.items()})
-            for side, poses in data["hands"].items()
+            side: HandCalibration(
+                poses={pose: {Finger(k): float(v) for k, v in values.items()}
+                       for pose, values in hand["poses"].items()},
+            )
+            for side, hand in data["hands"].items()
         }
         return cls(hands=hands, created=data.get("created", ""))
 

@@ -39,3 +39,16 @@ palm:
   back_release: -0.10  # ...and released when it rises above this
   edge_zone: 0.20      # |facing| below this: hand is edge-on, landmarks are
                        # unreliable, finger buttons keep their previous state
+
+# Sticks: the palm moves inside a ring. At the start of a session (and after
+# pressing r) each ring is placed where that hand is held still.
+# Moving the palm by one radius = full stick deflection.
+stick:
+  place_hold_s: 3.0      # how long a hand must stay still to place its ring
+  place_tolerance: 0.15  # allowed drift while holding still, fraction of hand size
+  radius: 0.8        # ring radius as a fraction of the hand size measured while
+                     # placing (wrist to middle knuckle); larger = more movement needed
+  dead_zone: 0.15    # inner part of the ring that gives 0, so the stick rests
+  # One Euro filter on the palm position (in pixels).
+  min_cutoff: 1.0    # Hz; lower = steadier at rest, but more lag
+  beta: 0.02         # higher = less lag during fast moves

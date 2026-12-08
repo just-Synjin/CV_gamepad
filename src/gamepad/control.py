@@ -1,10 +1,15 @@
-"""Control stage: turns finger scores and palm side into held buttons.
+"""Control stage: finger scores, palm side and palm position -> gamepad state.
 
 Works with any recognition model that returns a score in [0, 1] per finger.
 """
 
+import math
+
+import statistics
+
 from gamepad.features import Finger, HandFeatures
-from gamepad.messages import Button, GamepadState
+from gamepad.filters import OneEuroFilter
+from gamepad.messages import Button, GamepadState, Stick
 
 
 class Hysteresis:
@@ -70,8 +75,93 @@ class HandController:
         self.edge_on = False
 
 
+def apply_dead_zone(x: float, y: float, dead_zone: float) -> Stick:
+    """Radial dead zone with rescaling.
+
+    Inside the dead zone the stick is 0. Outside, the length is rescaled so
+    it starts again from 0 at the edge of the dead zone (no jump) and reaches
+    1 at the ring. The direction is kept. Lengths over 1 are cut to 1.
+    """
+    length = math.hypot(x, y)
+    if length <= dead_zone:
+        return (0.0, 0.0)
+    scaled = (min(length, 1.0) - dead_zone) / (1.0 - dead_zone)
+    # float(): plain Python numbers instead of numpy ones; "+ 0.0" turns -0.0 into 0.0.
+    return (float(x / length * scaled) + 0.0, float(y / length * scaled) + 0.0)
+
+
+class StickMapper:
+    """Palm position of one hand -> stick (x, y) in [-1, 1].
+
+    The ring does not exist at first: it is placed where the hand is held
+    still for `place_hold_s` seconds with no button pressed. Until then the
+    stick is 0. The ring then stays for the whole session (also when the hand
+    leaves the image) until reset_ring() is called. It is never moved
+    automatically during play: a hand held still away from the centre may be
+    holding the stick on purpose (running forward, for example).
+    """
+
+    def __init__(self, stick_cfg: dict) -> None:
+        self.radius_factor = stick_cfg["radius"]
+        self.dead_zone = stick_cfg["dead_zone"]
+        self.hold_s = stick_cfg["place_hold_s"]
+        self.tolerance = stick_cfg["place_tolerance"]
+        self.filter = OneEuroFilter(stick_cfg["min_cutoff"], stick_cfg["beta"])
+        self.center: tuple[float, float] | None = None  # pixels
+        self.radius: float | None = None                 # pixels
+        self.filtered_palm: tuple[float, float] | None = None  # for the debug view
+        self.place_progress = 0.0                        # 0..1, for the debug view
+        self._stop_placing()
+
+    def update(self, feat: HandFeatures | None, timestamp: float, idle: bool) -> Stick:
+        """idle: this hand presses no button (only then may the ring be placed)."""
+        if feat is None:
+            # Hand lost: forget the filter state (it would smooth a jump from the
+            # old position when the hand comes back), keep the ring.
+            self.filter.reset()
+            self.filtered_palm = None
+            self._stop_placing()
+            return (0.0, 0.0)
+        px, py = self.filter(feat.palm_center, timestamp)
+        self.filtered_palm = (float(px), float(py))
+        if self.center is None:
+            self._place(self.filtered_palm, feat.scale, timestamp, idle)
+            return (0.0, 0.0)
+        x = (px - self.center[0]) / self.radius
+        y = -(py - self.center[1]) / self.radius  # image y grows down, stick y grows up
+        return apply_dead_zone(x, y, self.dead_zone)
+
+    def _place(self, palm: tuple[float, float], scale: float, t: float, idle: bool) -> None:
+        anchor = self._positions[0] if self._positions else None
+        moved = anchor is not None and math.dist(palm, anchor) > self.tolerance * scale
+        if not idle or anchor is None or moved:
+            # Start (or restart) counting from this frame.
+            self._stop_placing()
+            if idle:
+                self._since, self._positions, self._scales = t, [palm], [scale]
+            return
+        self._positions.append(palm)
+        self._scales.append(scale)
+        self.place_progress = min((t - self._since) / self.hold_s, 1.0)
+        if self.place_progress >= 1.0:
+            xs, ys = zip(*self._positions)
+            self.center = (statistics.fmean(xs), statistics.fmean(ys))
+            self.radius = self.radius_factor * statistics.median(self._scales)
+            self._stop_placing()
+
+    def _stop_placing(self) -> None:
+        self._since = 0.0
+        self._positions: list[tuple[float, float]] = []
+        self._scales: list[float] = []
+        self.place_progress = 0.0
+
+    def reset_ring(self) -> None:
+        self.center = self.radius = None
+        self._stop_placing()
+
+
 class GamepadController:
-    """Both hands -> one GamepadState. Sticks come in the next step (3d)."""
+    """Both hands -> one GamepadState."""
 
     def __init__(self, cfg: dict) -> None:
         controls = cfg["controls"]
@@ -84,10 +174,24 @@ class GamepadController:
             )
             for side in ("L", "R")
         }
+        self.sticks = {side: StickMapper(cfg["stick"]) for side in ("L", "R")}
 
     def update(self, features: dict[str, HandFeatures],
                scores: dict[str, dict[Finger, float]], timestamp: float) -> GamepadState:
         pressed: set[Button] = set()
+        sticks = {}
         for side, hand in self.hands.items():
-            pressed |= hand.update(features.get(side), scores.get(side, {}))
-        return GamepadState(pressed=frozenset(pressed), timestamp=timestamp)
+            hand_pressed = hand.update(features.get(side), scores.get(side, {}))
+            pressed |= hand_pressed
+            sticks[side] = self.sticks[side].update(features.get(side), timestamp,
+                                                    idle=not hand_pressed)
+        return GamepadState(
+            left_stick=sticks.get("L", (0.0, 0.0)),
+            right_stick=sticks.get("R", (0.0, 0.0)),
+            pressed=frozenset(pressed),
+            timestamp=timestamp,
+        )
+
+    def reset_rings(self) -> None:
+        for mapper in self.sticks.values():
+            mapper.reset_ring()

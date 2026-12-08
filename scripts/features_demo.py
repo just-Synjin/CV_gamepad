@@ -18,7 +18,7 @@ from mediapipe.tasks.python import vision
 
 from gamepad.config import DEFAULT_CONFIG, REPO_ROOT, load_config, resolve_path
 from gamepad.features import Finger, HandFeatures, compute_features
-from gamepad.tracking import create_landmarker, open_camera, side_labels, to_array
+from gamepad.tracking import create_landmarker, image_size, open_camera, side_labels, to_array
 
 SCREENSHOT_DIR = REPO_ROOT / "data" / "screenshots"  # data/ is ignored by git
 BAR_MAX_DEG = 270  # bar length scale; a fully bent finger is roughly 180-250 deg
@@ -74,10 +74,10 @@ def main() -> None:
                     continue
                 vision.drawing_utils.draw_landmarks(
                     frame, lms, vision.HandLandmarksConnections.HAND_CONNECTIONS)
-                feat = compute_features(to_array(lms), to_array(world), side, mirrored)
-                h, w = frame.shape[:2]
+                feat = compute_features(to_array(lms), to_array(world), side, mirrored,
+                                        image_size(frame))
                 cx, cy = feat.palm_center
-                cv2.circle(frame, (int(cx * w), int(cy * h)), 8, YELLOW, -1)  # stick point
+                cv2.circle(frame, (int(cx), int(cy)), 8, YELLOW, -1)  # stick point
                 draw_panel(frame, feat)
 
             cv2.imshow("Hand features (q to quit, s to save)", frame)

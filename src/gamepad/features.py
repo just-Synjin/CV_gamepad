@@ -16,7 +16,14 @@ from enum import StrEnum
 
 import numpy as np
 
+# Bump when the meaning of a feature changes: calibrations made with an
+# older version are then refused instead of silently giving wrong buttons.
+FEATURE_VERSION = 3
+
 WRIST = 0
+THUMB_TIP = 4
+INDEX_MCP = 5
+PINKY_MCP = 17
 # Base knuckles: they barely move when fingers bend, so they give a stable
 # palm position for the stick.
 PALM_POINTS = [0, 5, 9, 13, 17]
@@ -30,9 +37,9 @@ class Finger(StrEnum):
     PINKY = "pinky"
 
 
-# Chain of points from the wrist to the fingertip.
+# Chain of points from the wrist to the fingertip. The thumb is not here:
+# it folds by rotating at its base, which joint angles barely show.
 FINGER_CHAINS = {
-    Finger.THUMB: [0, 1, 2, 3, 4],
     Finger.INDEX: [0, 5, 6, 7, 8],
     Finger.MIDDLE: [0, 9, 10, 11, 12],
     Finger.RING: [0, 13, 14, 15, 16],
@@ -43,10 +50,12 @@ FINGER_CHAINS = {
 @dataclass(frozen=True)
 class HandFeatures:
     side: str                         # "L" or "R", by position in the image
-    bend: dict[Finger, float]         # degrees: ~0 straight, grows as the finger bends
-    palm_center: tuple[float, float]  # image coordinates in [0, 1], x right, y down
+    # Grows as the finger bends. Index..pinky: sum of joint angles in degrees.
+    # Thumb: fold across the palm (see thumb_fold), roughly comparable scale.
+    bend: dict[Finger, float]
+    palm_center: tuple[float, float]  # pixels, x right, y down
     palm_facing: float                # > 0 palm to the camera, < 0 back of the hand, ~0 edge-on
-    scale: float                      # wrist -> middle knuckle distance in the image
+    scale: float                      # wrist -> middle knuckle distance, pixels
 
 
 def _angle_deg(u: np.ndarray, v: np.ndarray) -> float:
@@ -66,6 +75,23 @@ def finger_bend(points: np.ndarray, chain: list[int]) -> float:
     """
     bones = np.diff(points[chain], axis=0)  # vectors between consecutive points
     return sum(_angle_deg(bones[i], bones[i + 1]) for i in range(len(bones) - 1))
+
+
+def thumb_fold(points: np.ndarray) -> float:
+    """How far the thumb is folded across the palm.
+
+    Distance from the thumb tip to the little finger's knuckle, divided by
+    the palm width (index knuckle to little finger knuckle), so hand size
+    and distance to the camera do not matter. Folded across the palm the tip
+    is near the little finger's knuckle (small distance); relaxed or spread
+    it is far away.
+
+    Returned as 100 * (1 - distance / palm width): grows when the thumb
+    folds, like the other fingers' bend, and 0 means "one palm width away".
+    """
+    palm_width = np.linalg.norm(points[INDEX_MCP] - points[PINKY_MCP])
+    distance = np.linalg.norm(points[THUMB_TIP] - points[PINKY_MCP])
+    return float(100.0 * (1.0 - distance / (palm_width + 1e-9)))
 
 
 def palm_facing(image_points: np.ndarray, side: str, mirrored: bool) -> float:
@@ -90,17 +116,25 @@ def palm_facing(image_points: np.ndarray, side: str, mirrored: bool) -> float:
 
 
 def compute_features(image_points: np.ndarray, world_points: np.ndarray,
-                     side: str, mirrored: bool) -> HandFeatures:
+                     side: str, mirrored: bool, image_size: tuple[int, int]) -> HandFeatures:
     """image_points: (21, 3) normalised image coordinates (where the hand is).
     world_points: (21, 3) metric 3D coordinates (true hand shape), used for
-    angles because a 2D projection shrinks angles when the hand is tilted."""
-    bend = {finger: finger_bend(world_points, chain) for finger, chain in FINGER_CHAINS.items()}
-    cx, cy = image_points[PALM_POINTS, :2].mean(axis=0)
-    scale = float(np.linalg.norm(image_points[9, :2] - image_points[WRIST, :2]))
+    angles because a 2D projection shrinks angles when the hand is tilted.
+    image_size: (width, height) of the frame in pixels.
+
+    MediaPipe divides x by the frame width and y by the height. The frame is
+    not square (640x480), so 0.1 in x and 0.1 in y are different distances;
+    converting to pixels makes distances the same in every direction."""
+    width, height = image_size
+    px = image_points[:, :2] * (width, height)
+    bend = {Finger.THUMB: thumb_fold(world_points)}
+    bend |= {finger: finger_bend(world_points, chain) for finger, chain in FINGER_CHAINS.items()}
+    cx, cy = px[PALM_POINTS].mean(axis=0)
+    scale = float(np.linalg.norm(px[9] - px[WRIST]))
     return HandFeatures(
         side=side,
         bend=bend,
         palm_center=(float(cx), float(cy)),
-        palm_facing=palm_facing(image_points, side, mirrored),
+        palm_facing=palm_facing(px, side, mirrored),
         scale=scale,
     )
