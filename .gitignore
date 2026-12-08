@@ -218,3 +218,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Claude Code project brief (local only)
+CLAUDE.md
+
+# Project data (lives outside git)
+data/
+models/
+*.mp4
