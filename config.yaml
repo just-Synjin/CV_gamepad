@@ -1,0 +1,18 @@
+# Project configuration. Paths are relative to the repository root
+# unless they are absolute (e.g. a shared data partition).
+
+paths:
+  hand_model: models/hand_landmarker.task
+
+camera:
+  index: 0
+  width: 640
+  height: 480
+  # Mirror the image so it behaves like a mirror for the player.
+  mirror: true
+
+hand_tracking:
+  num_hands: 2
+  min_detection_confidence: 0.5
+  min_presence_confidence: 0.5
+  min_tracking_confidence: 0.5
