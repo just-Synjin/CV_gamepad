@@ -3,6 +3,8 @@
 
 paths:
   hand_model: models/hand_landmarker.task
+  # One file per user: <calibration_dir>/<user>.yaml (personal data, not in git).
+  calibration_dir: data/calibration
 
 camera:
   index: 0
@@ -16,3 +18,24 @@ hand_tracking:
   min_detection_confidence: 0.5
   min_presence_confidence: 0.5
   min_tracking_confidence: 0.5
+
+# Which button each finger presses. Working layout, adjust after comfort tests.
+controls:
+  fingers:
+    L: {index: DPAD_UP, middle: DPAD_DOWN, ring: DPAD_LEFT, pinky: DPAD_RIGHT, thumb: LB}
+    R: {index: A, middle: B, ring: X, pinky: Y, thumb: RB}
+  # Turning the back of the hand to the camera.
+  palm_flip: {L: LT, R: RT}
+
+# Rule baseline. A finger's score is how far it moved from the calibrated
+# relaxed angle (0.0) to the calibrated bent angle (1.0).
+rules:
+  press_at: 0.6    # button pressed when the score rises above this
+  release_at: 0.4  # ...and released only when it falls below this (hysteresis)
+
+# Palm side, "facing": about +0.5 palm to the camera, -0.5 back of the hand.
+palm:
+  back_press: -0.25    # trigger pressed when facing falls below this
+  back_release: -0.10  # ...and released when it rises above this
+  edge_zone: 0.20      # |facing| below this: hand is edge-on, landmarks are
+                       # unreliable, finger buttons keep their previous state

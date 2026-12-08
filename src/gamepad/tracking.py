@@ -1,11 +1,16 @@
 """Camera and MediaPipe hand tracking helpers shared by all scripts."""
 
 import platform
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
+import mediapipe as mp
 import numpy as np
 from mediapipe.tasks.python import BaseOptions, vision
+
+from gamepad.config import resolve_path
 
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -57,3 +62,67 @@ def side_labels(hands: list) -> list[str]:
     labels = [""] * len(hands)
     labels[order[0]], labels[order[-1]] = "L", "R"
     return labels
+
+
+@dataclass(frozen=True)
+class TrackedHand:
+    side: str                 # "L" or "R"
+    landmarks: list           # MediaPipe landmarks, kept for drawing
+    image_points: np.ndarray  # (21, 3) normalised image coordinates
+    world_points: np.ndarray  # (21, 3) metric 3D coordinates
+
+
+@dataclass(frozen=True)
+class TrackedFrame:
+    image: np.ndarray             # BGR frame, already mirrored if configured
+    timestamp: float              # time.perf_counter() when the frame was read
+    hands: dict[str, TrackedHand]  # by side: {"L": ..., "R": ...}
+
+
+class HandTracker:
+    """Camera + MediaPipe in one object. Use as a context manager:
+
+        with HandTracker(cfg) as tracker:
+            while (tf := tracker.read()) is not None:
+                ...
+    """
+
+    def __init__(self, cfg: dict) -> None:
+        self.mirrored: bool = cfg["camera"]["mirror"]
+        self._cap = open_camera(cfg["camera"])
+        try:
+            self._landmarker = create_landmarker(
+                resolve_path(cfg["paths"]["hand_model"]), cfg["hand_tracking"])
+        except Exception:
+            self._cap.release()  # do not leave the camera open on failure
+            raise
+        self._start = time.perf_counter()
+
+    def read(self) -> TrackedFrame | None:
+        """Next frame with tracked hands, or None if the camera stopped."""
+        ok, frame = self._cap.read()
+        if not ok:
+            return None
+        timestamp = time.perf_counter()
+        if self.mirrored:
+            frame = cv2.flip(frame, 1)
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # OpenCV is BGR, MediaPipe wants RGB
+        image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        result = self._landmarker.detect_for_video(image, int((timestamp - self._start) * 1000))
+
+        hands = {}
+        sides = side_labels(result.hand_landmarks)
+        for lms, world, side in zip(result.hand_landmarks, result.hand_world_landmarks, sides):
+            if side:  # a third hand in the image gets no side: ignore it
+                hands[side] = TrackedHand(side, lms, to_array(lms), to_array(world))
+        return TrackedFrame(frame, timestamp, hands)
+
+    def close(self) -> None:
+        self._landmarker.close()
+        self._cap.release()
+
+    def __enter__(self) -> "HandTracker":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
