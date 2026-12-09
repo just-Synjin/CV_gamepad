@@ -223,6 +223,6 @@ __marimo__/
 CLAUDE.md
 
 # Project data (lives outside git)
-data/
-models/
+/data/
+/models/
 *.mp4
