@@ -55,17 +55,24 @@ def to_array(landmarks) -> np.ndarray:
     return np.array([(p.x, p.y, p.z) for p in landmarks], dtype=np.float64)
 
 
-def side_labels(hands: list) -> list[str]:
-    """Label hands by position in the (mirrored) image: the hand further left
-    on screen is the player's left hand. MediaPipe's own handedness label can
-    swap when a hand is flipped, so it is not used."""
+def side_labels(hands: list, mirrored: bool) -> list[str]:
+    """Label hands by position in the image. MediaPipe's own handedness label
+    comes from the hand's shape and can swap when a hand is flipped (the back
+    of a left hand looks like the palm of a right one), so it is not used.
+
+    In a mirrored image the player's left hand is on the left of the screen;
+    in a plain camera image it is on the right. With two hands, the one
+    further left on screen gets that side; a single hand is labelled by the
+    half of the image it is in.
+    """
     if not hands:
         return []
+    left_on_screen, right_on_screen = ("L", "R") if mirrored else ("R", "L")
     if len(hands) == 1:
-        return ["L" if hands[0][0].x < 0.5 else "R"]
-    order = sorted(range(len(hands)), key=lambda i: hands[i][0].x)
+        return [left_on_screen if hands[0][0].x < 0.5 else right_on_screen]
+    order = sorted(range(len(hands)), key=lambda i: hands[i][0].x)  # by wrist x
     labels = [""] * len(hands)
-    labels[order[0]], labels[order[-1]] = "L", "R"
+    labels[order[0]], labels[order[-1]] = left_on_screen, right_on_screen
     return labels
 
 
@@ -116,7 +123,7 @@ class HandTracker:
         result = self._landmarker.detect_for_video(image, int((timestamp - self._start) * 1000))
 
         hands = {}
-        sides = side_labels(result.hand_landmarks)
+        sides = side_labels(result.hand_landmarks, self.mirrored)
         for lms, world, side in zip(result.hand_landmarks, result.hand_world_landmarks, sides):
             if side:  # a third hand in the image gets no side: ignore it
                 hands[side] = TrackedHand(side, lms, to_array(lms), to_array(world))

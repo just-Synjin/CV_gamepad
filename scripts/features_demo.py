@@ -69,7 +69,7 @@ def main() -> None:
             result = landmarker.detect_for_video(image, int((time.perf_counter() - start) * 1000))
 
             hands = result.hand_landmarks
-            for lms, world, side in zip(hands, result.hand_world_landmarks, side_labels(hands)):
+            for lms, world, side in zip(hands, result.hand_world_landmarks, side_labels(hands, mirrored)):
                 if not side:  # a third hand in the image: ignore
                     continue
                 vision.drawing_utils.draw_landmarks(

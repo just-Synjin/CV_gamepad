@@ -20,10 +20,10 @@ from gamepad.config import DEFAULT_CONFIG, load_config, resolve_path
 from gamepad.tracking import create_landmarker, open_camera, side_labels
 
 
-def draw(frame, result, fps: float, infer_ms: float) -> None:
+def draw(frame, result, fps: float, infer_ms: float, mirrored: bool) -> None:
     h, w = frame.shape[:2]
     hands = result.hand_landmarks
-    for landmarks, label in zip(hands, side_labels(hands)):
+    for landmarks, label in zip(hands, side_labels(hands, mirrored)):
         vision.drawing_utils.draw_landmarks(
             frame,
             landmarks,
@@ -72,7 +72,7 @@ def main() -> None:
             fps = 0.9 * fps + 0.1 * (1.0 / max(now - prev, 1e-6))
             prev = now
 
-            draw(frame, result, fps, infer_ms)
+            draw(frame, result, fps, infer_ms, cfg["camera"]["mirror"])
             cv2.imshow("Hand tracking (q to quit)", frame)
             if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                 break
