@@ -14,6 +14,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pygame-ce>=2.5.8",
+    "pytest>=9.2.0",
 ]
 
 [build-system]

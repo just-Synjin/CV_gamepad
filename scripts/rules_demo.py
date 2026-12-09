@@ -21,79 +21,20 @@ import contextlib
 from pathlib import Path
 
 import cv2
-import numpy as np
 
 from gamepad.calibration import Calibration, calibration_path
 from gamepad.config import DEFAULT_CONFIG, load_config
-from gamepad.control import GamepadController, HandController, StickMapper
-from gamepad.features import Finger, HandFeatures, compute_features
-from gamepad.messages import Button, Stick
+from gamepad.control import GamepadController
+from gamepad.features import compute_features
+from gamepad.messages import Button
 from gamepad.models.rule import RuleModel
 from gamepad.output import OUTPUT_NAMES, create_output
-from gamepad.overlay import GRAY, GREEN, RED, WHITE, YELLOW, draw_hand, put_banner, put_text
+from gamepad.overlay import (GREEN, SIDE_W, compose_canvas, draw_hand, draw_hand_panel,
+                             draw_ring, put_banner)
 from gamepad.tracking import HandTracker, image_size
 
 WINDOW = "Rule baseline (r: place rings, q: quit)"
 WINDOW_SCALE = 1.5  # initial window size relative to the canvas
-SIDE_W = 250        # width of each side bar, pixels
-BAR_W = 100
-
-
-def draw_panel(canvas, x0: int, side: str, feat: HandFeatures | None, scores: dict[Finger, float],
-               ctrl: HandController, mapper: StickMapper, stick: Stick, cfg: dict) -> None:
-    y = 30
-    put_text(canvas, f"{side} hand", (x0, y), 0.7, YELLOW, 2)
-    if feat is None:
-        put_text(canvas, "not visible", (x0, y + 30), 0.5, GRAY, 1)
-        return
-    if not scores:
-        put_text(canvas, "not calibrated", (x0, y + 30), 0.5, RED, 1)
-        return
-    press_x = x0 + 110 + int(cfg["rules"]["press_at"] * BAR_W)
-    release_x = x0 + 110 + int(cfg["rules"]["release_at"] * BAR_W)
-    y += 10
-    for finger in Finger:
-        y += 24
-        button = ctrl.finger_buttons[finger]
-        on = ctrl.fingers[finger].state
-        put_text(canvas, f"{finger.value:<6} {button.value}", (x0, y), 0.42, GREEN if on else WHITE, 1)
-        bar = int(scores[finger] * BAR_W)
-        cv2.rectangle(canvas, (x0 + 110, y - 10), (x0 + 110 + bar, y), GREEN if on else GRAY, -1)
-        cv2.rectangle(canvas, (x0 + 110, y - 10), (x0 + 110 + BAR_W, y), WHITE, 1)
-        cv2.line(canvas, (press_x, y - 13), (press_x, y + 3), RED, 2)
-        cv2.line(canvas, (release_x, y - 13), (release_x, y + 3), YELLOW, 1)
-    y += 32
-    status = "EDGE (frozen)" if ctrl.edge_on else ("back" if feat.palm_facing < 0 else "palm")
-    put_text(canvas, f"facing {feat.palm_facing:+.2f} {status}", (x0, y), 0.45,
-             YELLOW if ctrl.edge_on else WHITE, 1)
-    y += 24
-    flipped = ctrl.flip.state
-    put_text(canvas, f"{ctrl.flip_button.value}: {'ON' if flipped else 'off'}", (x0, y), 0.5,
-             GREEN if flipped else GRAY, 2 if flipped else 1)
-    y += 30
-    if mapper.center is None:
-        put_text(canvas, f"stick: hold still {mapper.place_progress:4.0%}", (x0, y), 0.5, YELLOW, 1)
-    else:
-        put_text(canvas, f"stick ({stick[0]:+.2f}, {stick[1]:+.2f})", (x0, y), 0.5, WHITE, 1)
-
-
-def draw_ring(frame, mapper: StickMapper, stick: Stick) -> None:
-    if mapper.center is None:
-        # Not placed yet: an arc around the palm fills up while it is held still.
-        if mapper.filtered_palm is not None:
-            px, py = (int(c) for c in mapper.filtered_palm)
-            cv2.circle(frame, (px, py), 30, GRAY, 1)
-            cv2.ellipse(frame, (px, py), (30, 30), -90, 0, 360 * mapper.place_progress, YELLOW, 4)
-        return
-    cx, cy = (int(c) for c in mapper.center)
-    r = int(mapper.radius)
-    cv2.circle(frame, (cx, cy), r, WHITE, 1)                           # full deflection
-    cv2.circle(frame, (cx, cy), int(r * mapper.dead_zone), GRAY, 1)    # dead zone
-    if mapper.filtered_palm is not None:
-        px, py = (int(c) for c in mapper.filtered_palm)
-        cv2.circle(frame, (px, py), 6, YELLOW, -1)                     # smoothed palm
-    end = (int(cx + stick[0] * r), int(cy - stick[1] * r))  # stick y is up, image y is down
-    cv2.line(frame, (cx, cy), end, GREEN, 3)
 
 
 def main() -> None:
@@ -134,15 +75,15 @@ def main() -> None:
 
             sticks = {"L": state.left_stick, "R": state.right_stick}
             for side, mapper in controller.sticks.items():
-                draw_ring(frame, mapper, sticks[side])
+                draw_ring(frame, mapper.view(), sticks[side])
 
             # Canvas: [left panel | camera image | right panel]
             w, h = image_size(frame)
-            canvas = np.zeros((h, w + 2 * SIDE_W, 3), dtype=np.uint8)
-            canvas[:, SIDE_W:SIDE_W + w] = frame
+            canvas = compose_canvas(frame)
             for side, x0 in (("L", 10), ("R", SIDE_W + w + 10)):
-                draw_panel(canvas, x0, side, features.get(side), scores.get(side, {}),
-                           controller.hands[side], controller.sticks[side], sticks[side], cfg)
+                draw_hand_panel(canvas, x0, side, features.get(side), scores.get(side, {}),
+                                controller.hands[side].view(), controller.sticks[side].view(),
+                                sticks[side], cfg["rules"])
             pressed = " ".join(b.value for b in Button if b in state.pressed) or "-"
             put_banner(canvas, f"pressed: {pressed}", GREEN, y=h - 12)
 

@@ -4,8 +4,8 @@ Works with any recognition model that returns a score in [0, 1] per finger.
 """
 
 import math
-
 import statistics
+from dataclasses import dataclass
 
 from gamepad.features import Finger, HandFeatures
 from gamepad.filters import OneEuroFilter
@@ -35,6 +35,33 @@ class Hysteresis:
 
     def reset(self) -> None:
         self.state = False
+
+
+@dataclass(frozen=True)
+class HandView:
+    """Read-only copy of a HandController for the debug window.
+
+    The window runs in another thread than the controller. If it read the
+    controller's switches directly, it could see them in the middle of an
+    update. A frozen copy made by the controller's own thread avoids that.
+    """
+
+    finger_buttons: dict[Finger, Button]
+    finger_on: dict[Finger, bool]
+    flip_button: Button
+    flip_on: bool
+    edge_on: bool
+
+
+@dataclass(frozen=True)
+class RingView:
+    """Read-only copy of a StickMapper for the debug window (pixels)."""
+
+    center: tuple[float, float] | None   # None: ring not placed yet
+    radius: float | None
+    dead_zone: float                     # fraction of the radius
+    filtered_palm: tuple[float, float] | None
+    place_progress: float                # 0..1 while the hand is held still
 
 
 class HandController:
@@ -67,6 +94,15 @@ class HandController:
         if flipped:
             pressed.add(self.flip_button)
         return pressed
+
+    def view(self) -> HandView:
+        return HandView(
+            finger_buttons=dict(self.finger_buttons),
+            finger_on={f: s.state for f, s in self.fingers.items()},
+            flip_button=self.flip_button,
+            flip_on=self.flip.state,
+            edge_on=self.edge_on,
+        )
 
     def reset(self) -> None:
         for switch in self.fingers.values():
@@ -154,6 +190,10 @@ class StickMapper:
         self._positions: list[tuple[float, float]] = []
         self._scales: list[float] = []
         self.place_progress = 0.0
+
+    def view(self) -> RingView:
+        return RingView(self.center, self.radius, self.dead_zone,
+                        self.filtered_palm, self.place_progress)
 
     def reset_ring(self) -> None:
         self.center = self.radius = None

@@ -5,6 +5,8 @@ paths:
   hand_model: models/hand_landmarker.task
   # One file per user: <calibration_dir>/<user>.yaml (personal data, not in git).
   calibration_dir: data/calibration
+  # Latency logs of scripts/run.py --log-latency (one CSV per run).
+  latency_dir: data/latency
 
 camera:
   index: 0
@@ -52,3 +54,9 @@ stick:
   # One Euro filter on the palm position (in pixels).
   min_cutoff: 1.0    # Hz; lower = steadier at rest, but more lag
   beta: 0.02         # higher = less lag during fast moves
+
+# Threaded pipeline (scripts/run.py).
+pipeline:
+  output_hz: 60         # how often the virtual pad is refreshed
+  stale_after_s: 0.5    # no new frame for this long: send a released pad
+  stats_window_s: 2.0   # FPS and latency on screen are over this many seconds
