@@ -197,8 +197,10 @@ calibration made with another version is refused.
 ### 6.3 Calibration: `calibration.py`, `scripts/calibrate.py`
 
 Six poses are recorded for both hands at once: neutral, then each finger
-bent on its own. Each pose has a 2.5 s preparation phase (frames discarded,
-to keep transition frames out) and 1.5 s of recording. For every pose the
+bent on its own. Each pose has a 4.5 s preparation phase to read the
+instruction and take the pose (frames discarded, to keep transition frames
+out) and 2 s of recording (2.5 s and 1.5 s at first, too fast for new
+participants). For every pose the
 **median** bend of every finger is stored (robust to single bad frames),
 giving a 6×5 matrix per hand in `<calibration_dir>/<user>.yaml`; raw
 landmarks go to `<user>_raw.npz` for later feature experiments.
@@ -378,6 +380,14 @@ behind the bar or a shallow calibration. Nothing is deleted.
 
 Splits are by participant, never by frame or segment (section on data in
 `CLAUDE.md`).
+
+On-screen texts of the recording and calibration windows come from
+`ui_text.py` in the language of `ui.language` in `config.yaml` (`ru` by
+default, `en`). OpenCV cannot draw Cyrillic, so they are drawn with Pillow
+and a system TrueType font (Arial on Windows, DejaVu/Noto/Liberation on
+Linux); without such a font the texts fall back to English drawn by OpenCV.
+The protocol keeps only keys (finger, shape, side), `Target.text(ui)`
+builds the sentence.
 
 ### 6.11 Dataset and evaluation: `dataset.py`, `evaluation.py`, `scripts/evaluate.py`
 

@@ -30,10 +30,11 @@ import numpy as np
 
 from gamepad.calibration import calibration_path
 from gamepad.config import DEFAULT_CONFIG, load_config, resolve_path
-from gamepad.overlay import BLACK, GRAY, GREEN, RED, WHITE, YELLOW, draw_hand, put_banner, put_text
+from gamepad.overlay import BLACK, GRAY, GREEN, RED, WHITE, YELLOW, draw_hand
 from gamepad.recording.protocol import Protocol, build_protocol
 from gamepad.recording.writer import SessionWriter, next_session_dir
 from gamepad.tracking import HandTracker
+from gamepad.ui_text import UIText
 
 WINDOW = "Recording (SPACE start, q stop)"
 CONDITIONS = ("normal", "lowlight", "backlight", "far", "close", "other")
@@ -87,15 +88,7 @@ def fmt_time(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
 
 
-def fit_text(frame, text: str, y: int, scale: float, color) -> None:
-    """Text that shrinks until it fits the frame width (long combos)."""
-    w = frame.shape[1] - 20
-    while scale > 0.4 and cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0][0] > w:
-        scale -= 0.05
-    put_text(frame, text, (10, y), scale, color, 2)
-
-
-def draw_prompt(frame, protocol: Protocol, t: float, hands_seen: int) -> None:
+def draw_prompt(frame, ui: UIText, protocol: Protocol, t: float, hands_seen: int) -> None:
     """Current pose, next pose and the bar that fills until the change."""
     h, w = frame.shape[:2]
     i = protocol.index_at(t)
@@ -107,28 +100,31 @@ def draw_prompt(frame, protocol: Protocol, t: float, hands_seen: int) -> None:
     active = bool(seg.target.bent or seg.target.flipped)
 
     cv2.rectangle(frame, (0, 0), (w, HEADER_H), BLACK, -1)
-    fit_text(frame, "NOW: " + seg.target.text(), 36, 1.0, GREEN if active else WHITE)
+    cv2.rectangle(frame, (0, h - 36), (w, h), BLACK, -1)
+    cv2.rectangle(frame, (0, h - 36), (int(w * fraction), h), YELLOW, -1)  # change pose when full
+    texts = []
+    now = ui.tr("now", text=seg.target.text(ui))
+    texts.append((now, (10, 8), ui.fit_size(now, 32, w - 20), GREEN if active else WHITE))
     if following is not None:
         # While resting, the next pose is what matters: show it bright the
         # whole time, so there is time to read it before the bar is full.
         soon = not active or change_at - t < WARN_BEFORE_S
-        fit_text(frame, "NEXT: " + following.target.text(), 76, 0.8, YELLOW if soon else GRAY)
+        nxt = ui.tr("next", text=following.target.text(ui))
+        texts.append((nxt, (10, 54), ui.fit_size(nxt, 26, w - 20), YELLOW if soon else GRAY))
+        # Seconds left, white on a black box: readable over the yellow bar.
+        left = f"{change_at - t:.1f}"
+        cv2.rectangle(frame, (w // 2 - 32, h - 34), (w // 2 + 32, h - 2), BLACK, -1)
+        texts.append((left, (w // 2 - 24, h - 32), 24, WHITE))
     if seg.target.move:
-        put_text(frame, "FOLLOW THE DOTS WITH YOUR HANDS", (10, HEADER_H + 30), 0.8, ORANGE, 2)
+        texts.append((ui.tr("follow_dots"), (10, HEADER_H + 8), 24, ORANGE))
     if seg.kind == "intro":
-        put_text(frame, f"get ready {seg.end_s - t:.1f}", (10, HEADER_H + 30), 0.8, YELLOW, 2)
-    put_text(frame, f"{fmt_time(t)} / {fmt_time(protocol.duration_s)}", (w - 110, HEADER_H + 30),
-             0.6, WHITE, 2)
-
-    # The countdown bar along the bottom: change pose when it is full.
-    cv2.rectangle(frame, (0, h - 36), (w, h), BLACK, -1)
-    cv2.rectangle(frame, (0, h - 36), (int(w * fraction), h), YELLOW, -1)
-    if following is not None:
-        # Black outline under white text: readable on the yellow and the black part.
-        put_text(frame, f"{change_at - t:.1f}", (w // 2 - 20, h - 10), 0.8, BLACK, 5)
-        put_text(frame, f"{change_at - t:.1f}", (w // 2 - 20, h - 10), 0.8, WHITE, 2)
+        texts.append((ui.tr("get_ready", sec=seg.end_s - t), (10, HEADER_H + 8), 24, YELLOW))
+    texts.append((f"{fmt_time(t)} / {fmt_time(protocol.duration_s)}", (w - 120, HEADER_H + 8),
+                  20, WHITE))
     if hands_seen < 2:
-        put_text(frame, "SHOW BOTH HANDS", (w // 2 - 120, h // 2), 0.9, RED, 2)
+        warn = ui.tr("show_both")
+        texts.append((warn, ((w - ui.width(warn, 30)) // 2, h // 2 - 15), 30, RED))
+    ui.draw(frame, texts)
 
 
 def main() -> None:
@@ -142,6 +138,7 @@ def main() -> None:
     if not re.fullmatch(r"P\d{2}", args.participant):
         raise SystemExit("Participant must look like P01, P02, ... (no real names in the data).")
     cfg = load_config(args.config)
+    ui = UIText(cfg.get("ui", {}).get("language", "ru"))
 
     cal_file = calibration_path(cfg, args.participant)
     if not cal_file.exists():
@@ -174,11 +171,14 @@ def main() -> None:
                 draw_hand(view, hand)
 
             if writer is None:
-                put_banner(view, "Show both hands, press SPACE to start", YELLOW)
-                put_text(view, f"{args.participant}  {folder.name}  ~{protocol.duration_s / 60:.0f} min",
-                         (10, 70), 0.6, WHITE, 2)
-                put_text(view, f"hands seen: {len(tf.hands)}", (10, 100), 0.6,
-                         GREEN if len(tf.hands) == 2 else RED, 2)
+                cv2.rectangle(view, (0, 0), (view.shape[1], 40), BLACK, -1)
+                ui.draw(view, [
+                    (ui.tr("start"), (10, 8), 26, YELLOW),
+                    (f"{args.participant}  {folder.name}  ~{protocol.duration_s / 60:.0f} min",
+                     (10, 50), 20, WHITE),
+                    (ui.tr("hands_seen", n=len(tf.hands)), (10, 78), 20,
+                     GREEN if len(tf.hands) == 2 else RED),
+                ])
             else:
                 t = tf.timestamp - start
                 if t >= protocol.duration_s:
@@ -188,7 +188,7 @@ def main() -> None:
                 i = protocol.index_at(t)
                 guide.update(tf, active=i is not None and protocol.segments[i].target.move)
                 guide.draw(view, t)
-                draw_prompt(view, protocol, t, len(tf.hands))
+                draw_prompt(view, ui, protocol, t, len(tf.hands))
 
             cv2.imshow(WINDOW, view)
             key = cv2.waitKey(1) & 0xFF

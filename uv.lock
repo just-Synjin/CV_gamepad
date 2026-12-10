@@ -137,6 +137,7 @@ dependencies = [
     { name = "mediapipe" },
     { name = "numpy" },
     { name = "opencv-contrib-python" },
+    { name = "pillow" },
     { name = "pyyaml" },
     { name = "vgamepad", marker = "sys_platform == 'win32'" },
 ]
@@ -156,6 +157,7 @@ requires-dist = [
     { name = "mediapipe", specifier = ">=1.3.0" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "opencv-contrib-python", specifier = ">=5.1.0.95" },
+    { name = "pillow", specifier = ">=13.0.0" },
     { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "vgamepad", marker = "sys_platform == 'win32'", specifier = ">=0.2.0" },
 ]

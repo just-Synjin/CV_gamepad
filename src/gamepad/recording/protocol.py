@@ -60,26 +60,41 @@ class Target:
     bent: frozenset[Key] = frozenset()      # fingers bent; all others straight
     flipped: frozenset[str] = frozenset()   # sides with the back of the hand to the camera
     move: bool = False                      # hands travel around the stick rings
-    name: str = ""                          # shown instead of the finger list (hand shapes)
+    shape: str = ""                         # key of SHAPES: shown by name instead of fingers
 
-    def text(self) -> str:
-        """Short instruction for the window (OpenCV cannot draw Cyrillic, so English).
+    def text(self, ui=None) -> str:
+        """Short instruction for the window, in the language of `ui`
+        (a ui_text.UIText; None = English).
 
-        Fingers are grouped per hand: "LEFT THUMB+INDEX + RIGHT PINKY";
-        all five bent is "LEFT FIST"."""
-        if self.name:
-            return self.name
+        Fingers are grouped per hand: "LEFT THUMB+INDEX + RIGHT PINKY",
+        in Russian "ЛЕВАЯ: большой+указательный + ПРАВАЯ: мизинец";
+        all five bent is a fist."""
+        ui = ui or _english()
         parts = []
         for side in SIDES:
+            name = SIDE_NAMES[side]
             fingers = [f for f in Finger if (side, f) in self.bent]  # thumb..pinky order
-            if len(fingers) == len(Finger):
-                parts.append(f"{SIDE_NAMES[side]} FIST")
+            if self.shape and fingers:
+                what = ui.tr(f"shape_{self.shape}")
+            elif len(fingers) == len(Finger):
+                what = ui.tr("fist")
             elif fingers:
-                parts.append(f"{SIDE_NAMES[side]} " + "+".join(f.value.upper() for f in fingers))
-        parts += [f"FLIP {SIDE_NAMES[s]} palm" for s in sorted(self.flipped)]
+                what = "+".join(ui.tr(f.value) for f in fingers)
+            else:
+                continue
+            parts.append(ui.tr("hand_fingers", side=ui.tr(name), fingers=what))
+        if len(self.flipped) == len(SIDES):
+            parts.append(ui.tr("flip_both"))
+        else:
+            parts += [ui.tr("flip", side=SIDE_NAMES[s]) for s in sorted(self.flipped)]
         # Movement is not in the text: the window shows it on its own line,
         # so the pose text stays short enough to read at a glance.
-        return " + ".join(parts) if parts else "RELAX both hands"
+        return " + ".join(parts) if parts else ui.tr("relax")
+
+
+def _english():
+    from gamepad.ui_text import UIText  # imported late: the protocol itself needs no drawing code
+    return UIText("en")
 
 
 NEUTRAL = Target()
@@ -87,11 +102,12 @@ NEUTRAL = Target()
 # Natural hand shapes with 3-4 fingers bent (the fingers named are the ones
 # that stay straight). The data otherwise has at most two bent fingers, and
 # a learned model can fail on shapes it has never seen.
+# Order matters: the seed picks shapes by position in this list.
 SHAPES = {
-    "POINT (only index up)": (Finger.INDEX,),
-    "THUMB UP": (Finger.THUMB,),
-    "V SIGN (index+middle up)": (Finger.INDEX, Finger.MIDDLE),
-    "HORNS (index+pinky up)": (Finger.INDEX, Finger.PINKY),
+    "point": (Finger.INDEX,),                 # only the index finger straight
+    "thumb_up": (Finger.THUMB,),
+    "v_sign": (Finger.INDEX, Finger.MIDDLE),
+    "horns": (Finger.INDEX, Finger.PINKY),
 }
 
 
@@ -214,7 +230,7 @@ def build_protocol(seed: int) -> Protocol:
 
     # Fists (left, right, both) and a few hand shapes with 3-4 bent fingers.
     fists = [hand("L"), hand("R"), hand("L") | hand("R")]
-    shapes = rng.sample([Target(bent=hand(side, straight), name=f"{SIDE_NAMES[side]} {name}")
+    shapes = rng.sample([Target(bent=hand(side, straight), shape=name)
                          for side in SIDES for name, straight in SHAPES.items()],
                         SHAPES_PER_SESSION)
     multi = [(Target(bent=bent), "fist") for bent in fists] + [(t, "shape") for t in shapes]

@@ -12,6 +12,10 @@ paths:
   # Results of scripts/evaluate.py (one JSON per run).
   results_dir: data/results
 
+# Language of the recording and calibration windows: ru or en.
+ui:
+  language: ru
+
 camera:
   index: 0
   width: 640

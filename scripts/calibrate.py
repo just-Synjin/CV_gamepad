@@ -2,8 +2,9 @@
 
 The window asks for one pose at a time, for both hands at once: first a
 relaxed open hand, then each finger bent on its own. Every pose has a
-"get ready" pause (frames of the transition are not used) and then about
-1.5 s of recording. The median bend of every finger is saved to
+"get ready" pause of 4.5 s to read the instruction and take the pose (these
+frames are not used) and then 2 s of recording. Texts are in the language
+of config.yaml (ui.language). The median bend of every finger is saved to
 <calibration_dir>/<user>.yaml, and the raw landmarks of every recorded frame
 to <user>_raw.npz, so new features can be tested later on the same data.
 
@@ -22,19 +23,21 @@ import numpy as np
 from gamepad.calibration import NEUTRAL, Calibration, HandCalibration, calibration_path
 from gamepad.config import DEFAULT_CONFIG, load_config
 from gamepad.features import Finger, compute_features
-from gamepad.overlay import GREEN, RED, WHITE, YELLOW, draw_hand, put_banner, put_text
+from gamepad.overlay import BLACK, GREEN, RED, WHITE, YELLOW, draw_hand
 from gamepad.tracking import HandTracker, image_size
+from gamepad.ui_text import UIText
 
+# (pose, key of the instruction in ui_text.TEXTS)
 STEPS = [
-    (NEUTRAL, "Relax both hands: open, palms to the camera"),
-    (Finger.THUMB.value, "Fold both THUMBS across the palm"),
-    (Finger.INDEX.value, "Bend both INDEX fingers"),
-    (Finger.MIDDLE.value, "Bend both MIDDLE fingers"),
-    (Finger.RING.value, "Bend both RING fingers"),
-    (Finger.PINKY.value, "Bend both LITTLE fingers"),
+    (NEUTRAL, "cal_neutral"),
+    (Finger.THUMB.value, "cal_thumb"),
+    (Finger.INDEX.value, "cal_index"),
+    (Finger.MIDDLE.value, "cal_middle"),
+    (Finger.RING.value, "cal_ring"),
+    (Finger.PINKY.value, "cal_pinky"),
 ]
-PREPARE_S = 2.5    # time to take the pose; these frames are thrown away
-RECORD_S = 1.5     # time the pose is recorded
+PREPARE_S = 4.5    # time to read and take the pose; these frames are thrown away
+RECORD_S = 2.0     # time the pose is recorded
 MIN_SAMPLES = 10   # fewer frames with a hand than this = the step failed for that hand
 MIN_MARGIN = 30.0  # degrees between relaxed and bent; less = warn
 
@@ -73,6 +76,7 @@ def main() -> None:
     parser.add_argument("--user", default="default", help="name of the calibration file")
     args = parser.parse_args()
     cfg = load_config(args.config)
+    ui = UIText(cfg.get("ui", {}).get("language", "ru"))
 
     samples = defaultdict(lambda: defaultdict(list))  # samples[pose][side] -> list
     raw = defaultdict(list)  # raw["index_R_world"] -> list of (21, 3) arrays
@@ -86,16 +90,20 @@ def main() -> None:
             for hand in tf.hands.values():
                 draw_hand(frame, hand)
 
+            w = frame.shape[1]
+            cv2.rectangle(frame, (0, 0), (w, 118), BLACK, -1)  # dark strip under the texts
+            texts = []
             if step == -1:
-                put_banner(frame, "Show both hands, press SPACE to start", YELLOW)
+                texts.append((ui.tr("start"), (10, 8), 26, YELLOW))
             else:
-                pose, prompt = STEPS[step]
+                pose, key = STEPS[step]
                 elapsed = tf.timestamp - step_start
-                put_banner(frame, f"{step + 1}/{len(STEPS)}  {prompt}", WHITE)
+                line = ui.tr("cal_step", step=step + 1, total=len(STEPS), text=ui.tr(key))
+                texts.append((line, (10, 8), ui.fit_size(line, 28, w - 20), WHITE))
                 if elapsed < PREPARE_S:
-                    put_text(frame, f"get ready {PREPARE_S - elapsed:.1f}", (10, 70), 0.8, YELLOW, 2)
+                    texts.append((ui.tr("get_ready", sec=PREPARE_S - elapsed), (10, 56), 26, YELLOW))
                 elif elapsed < PREPARE_S + RECORD_S:
-                    put_text(frame, "RECORDING - hold still", (10, 70), 0.8, RED, 2)
+                    texts.append((ui.tr("recording_hold"), (10, 56), 26, RED))
                     for side, hand in tf.hands.items():
                         feat = compute_features(hand.image_points, hand.world_points,
                                                 side, tracker.mirrored, image_size(frame))
@@ -108,9 +116,9 @@ def main() -> None:
                     if step == len(STEPS):
                         finished = True
                         break
-                seen = " ".join(sorted(tf.hands)) or "none"
-                put_text(frame, f"hands seen: {seen}", (10, 100), 0.6,
-                         GREEN if len(tf.hands) == 2 else RED, 2)
+                texts.append((ui.tr("hands_seen", n=len(tf.hands)), (10, 92), 20,
+                              GREEN if len(tf.hands) == 2 else RED))
+            ui.draw(frame, texts)
 
             cv2.imshow("Calibration (SPACE start, q abort)", frame)
             key = cv2.waitKey(1) & 0xFF
