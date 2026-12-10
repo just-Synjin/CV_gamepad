@@ -95,7 +95,8 @@ uv sync
 ```
 
 Download the MediaPipe hand model to the path given in `config.yaml`
-(`paths.hand_model`, default `models/hand_landmarker.task`):
+(`paths.hand_model`, default `models/hand_landmarker.task`) with
+`uv run python scripts/download_model.py`, or by hand from:
 <https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task>
 
 Platform-specific output:
@@ -117,6 +118,8 @@ git. Paths in the config may be absolute to point to a shared partition.
 | `uv run python scripts/run.py --user NAME --output auto` | main program, threaded pipeline |
 | `uv run python scripts/run.py ... --log-latency` | also save per-frame stage times to CSV |
 | `uv run python scripts/run.py ... --log-frames` | also save per-frame finger angles, scores and buttons to CSV (`run_..._frames.csv`) |
+| `uv run python scripts/record_dataset.py --participant P03 --condition normal` | record one labelled dataset session (section 6.10) |
+| `uv run python scripts/download_model.py` | fetch the MediaPipe hand model |
 | `uv run python scripts/rules_demo.py` | single-loop baseline with the same view |
 | `uv run python scripts/fake_input_demo.py --output auto` | keyboard instead of hands, tests the output layer |
 | `uv run python scripts/read_gamepad.py` | shows what the OS sees from gamepads |
@@ -321,6 +324,35 @@ window closing end the loop; `r` is sent to the control agent as a command.
 With `--log-latency` the per-frame stage times are written after the
 pipeline has stopped.
 
+### 6.10 Dataset recording: `recording/`, `scripts/record_dataset.py`
+
+Participants record at home (different cameras and rooms) following
+`docs/participants/instructions_ru.md`; consent text in
+`docs/participants/consent_ru.md`. Participants are pseudonyms `P01`, `P02`,
+...; the mapping to real people is kept outside the repository.
+
+- `recording/protocol.py`: the session timeline (~3.7 min), built from a
+  seed that is saved with the recording. Blocks: rest (25 s, three times, to
+  measure false activations and fatigue), every finger alone twice with hold
+  times 0.3-2 s, 8 two-button combinations, 6 palm flips, and presses while
+  the hands move around the stick rings. The window shows a countdown bar,
+  and the participant changes pose when it is full: cued timing is far more
+  precise than reacting to "now". Frames within 0.25 s of a change of target
+  are labelled `transition` and ignored by training and metrics.
+- `recording/writer.py`: one folder per session, every file aligned by frame
+  index: `landmarks.npz` (float32, NaN where a hand is not seen),
+  `labels.csv` (phase, segment, target flag per finger, flips, movement,
+  visibility), `meta.yaml` (participant, condition, seed, versions, FPS,
+  aborted flag), `hand_L.mp4`/`hand_R.mp4` (128x128 crops for the CNN,
+  black when the hand is missing; never the full frame; `--no-images` turns
+  them off) and a copy of the participant's calibration.
+- The script refuses to start without a calibration for the participant
+  (the rule baseline is evaluated on the same data) and packs each session
+  into `<recordings_dir>/<participant>_<session>.zip` for sending.
+
+Splits are by participant, never by frame or segment (section on data in
+`CLAUDE.md`).
+
 ## 7. Measurement
 
 In-process latency (`run.py --log-latency`, one CSV row per frame): stamps
@@ -352,7 +384,8 @@ uv run pytest
 
 Tests do not need a camera or a virtual pad: `LatestSlot`, latency
 statistics, the 60 Hz output agent with a recording output, hand side
-labelling.
+labelling, the per-frame log, the recording protocol and the session
+writer (file alignment, hand crops at the frame edge).
 
 ## 9. External resources
 
