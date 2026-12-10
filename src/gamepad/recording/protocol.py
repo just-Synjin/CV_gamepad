@@ -30,7 +30,9 @@ from gamepad.features import Finger
 #    no 0.3 s taps (with +-0.25 s transitions they had no trusted frame).
 # 3: rests and holds longer again (v2 still did not leave time to read the
 #    next pose and get ready).
-PROTOCOL_VERSION = 3
+# 4: fists and hand shapes with 3-4 bent fingers, so that later buttons
+#    built from them (L3/R3 = fist, maybe Start/Select) have training data.
+PROTOCOL_VERSION = 4
 SIDES = ("L", "R")
 SIDE_NAMES = {"L": "LEFT", "R": "RIGHT"}
 
@@ -44,8 +46,9 @@ HOLD_CHOICES_S = (1.5, 2.0, 2.5, 3.0)
 # ready. The window shows the next pose during the whole gap.
 GAP_RANGE_S = (4.0, 5.0)
 SINGLE_REPEATS = 2
-COMBOS_PER_SESSION = 5
-MOVING_PRESSES = 6
+COMBOS_PER_SESSION = 4
+SHAPES_PER_SESSION = 3
+MOVING_PRESSES = 5
 
 Key = tuple[str, Finger]  # ("R", Finger.INDEX)
 
@@ -57,10 +60,22 @@ class Target:
     bent: frozenset[Key] = frozenset()      # fingers bent; all others straight
     flipped: frozenset[str] = frozenset()   # sides with the back of the hand to the camera
     move: bool = False                      # hands travel around the stick rings
+    name: str = ""                          # shown instead of the finger list (hand shapes)
 
     def text(self) -> str:
-        """Short instruction for the window (OpenCV cannot draw Cyrillic, so English)."""
-        parts = [f"{SIDE_NAMES[s]} {f.value.upper()}" for s, f in sorted(self.bent)]
+        """Short instruction for the window (OpenCV cannot draw Cyrillic, so English).
+
+        Fingers are grouped per hand: "LEFT THUMB+INDEX + RIGHT PINKY";
+        all five bent is "LEFT FIST"."""
+        if self.name:
+            return self.name
+        parts = []
+        for side in SIDES:
+            fingers = [f for f in Finger if (side, f) in self.bent]  # thumb..pinky order
+            if len(fingers) == len(Finger):
+                parts.append(f"{SIDE_NAMES[side]} FIST")
+            elif fingers:
+                parts.append(f"{SIDE_NAMES[side]} " + "+".join(f.value.upper() for f in fingers))
         parts += [f"FLIP {SIDE_NAMES[s]} palm" for s in sorted(self.flipped)]
         # Movement is not in the text: the window shows it on its own line,
         # so the pose text stays short enough to read at a glance.
@@ -68,6 +83,16 @@ class Target:
 
 
 NEUTRAL = Target()
+
+# Natural hand shapes with 3-4 fingers bent (the fingers named are the ones
+# that stay straight). The data otherwise has at most two bent fingers, and
+# a learned model can fail on shapes it has never seen.
+SHAPES = {
+    "POINT (only index up)": (Finger.INDEX,),
+    "THUMB UP": (Finger.THUMB,),
+    "V SIGN (index+middle up)": (Finger.INDEX, Finger.MIDDLE),
+    "HORNS (index+pinky up)": (Finger.INDEX, Finger.PINKY),
+}
 
 
 @dataclass(frozen=True)
@@ -156,8 +181,13 @@ def all_keys() -> list[Key]:
     return [(side, finger) for side in SIDES for finger in Finger]
 
 
+def hand(side: str, straight: tuple[Finger, ...] = ()) -> frozenset[Key]:
+    """Bent fingers of one hand: all except `straight` (nothing straight = fist)."""
+    return frozenset((side, f) for f in Finger if f not in straight)
+
+
 def build_protocol(seed: int) -> Protocol:
-    """One session, about 4 minutes. Same seed -> same timeline."""
+    """One session, about 6 minutes. Same seed -> same timeline."""
     rng = random.Random(seed)
     b = _Builder(rng)
     b.add(NEUTRAL, INTRO_S, "intro")
@@ -181,6 +211,16 @@ def build_protocol(seed: int) -> Protocol:
     rng.shuffle(flips)
     for flipped in flips:
         b.press(Target(flipped=flipped), "flip")
+
+    # Fists (left, right, both) and a few hand shapes with 3-4 bent fingers.
+    fists = [hand("L"), hand("R"), hand("L") | hand("R")]
+    shapes = rng.sample([Target(bent=hand(side, straight), name=f"{SIDE_NAMES[side]} {name}")
+                         for side in SIDES for name, straight in SHAPES.items()],
+                        SHAPES_PER_SESSION)
+    multi = [(Target(bent=bent), "fist") for bent in fists] + [(t, "shape") for t in shapes]
+    rng.shuffle(multi)
+    for target, kind in multi:
+        b.press(target, kind)
 
     b.add(NEUTRAL, NEUTRAL_BLOCK_S, "neutral")
 

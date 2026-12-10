@@ -17,7 +17,7 @@ def test_segments_follow_each_other_without_gaps():
 
 def test_session_length_and_coverage():
     p = build_protocol(3)
-    assert 180 < p.duration_s < 360  # 3 to 6 minutes
+    assert 180 < p.duration_s < 400  # 3 to 6.5 minutes
     bent = {key for seg in p.segments if seg.kind == "single" for key in seg.target.bent}
     assert bent == set(all_keys())  # every finger of both hands is asked for
     assert sum(seg.kind == "neutral" for seg in p.segments) == 3
@@ -46,6 +46,8 @@ def test_target_text():
     assert Target().text() == "RELAX both hands"
     t = Target(bent=frozenset({("R", Finger.INDEX), ("L", Finger.THUMB)}), move=True)
     assert t.text() == "LEFT THUMB + RIGHT INDEX"
+    both = Target(bent=frozenset({("L", f) for f in Finger}) | {("R", Finger.THUMB), ("R", Finger.PINKY)})
+    assert both.text() == "LEFT FIST + RIGHT THUMB+PINKY"
 
 
 def test_run_joins_equal_neighbours():
@@ -64,3 +66,13 @@ def test_every_hold_has_trusted_frames():
     for seg in p.segments:
         if seg.target.bent or seg.target.flipped:
             assert seg.end_s - seg.start_s > 2 * TRANSITION_S
+
+
+def test_fists_are_in_every_session():
+    from gamepad.recording.protocol import hand
+    p = build_protocol(9)
+    fists = [seg.target.bent for seg in p.segments if seg.kind == "fist" and seg.target.bent]
+    assert sorted(map(len, fists)) == [5, 5, 10]
+    assert hand("L") in fists and hand("R") in fists
+    shapes = [seg.target.bent for seg in p.segments if seg.kind == "shape" and seg.target.bent]
+    assert len(shapes) == 3 and all(3 <= len(b) <= 4 for b in shapes)
