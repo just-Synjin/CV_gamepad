@@ -1,0 +1,168 @@
+"""Recording protocol: the timeline of poses a participant is asked to show.
+
+A session is a list of Segments that follow each other without gaps. Each
+segment has one constant *target*: which fingers should be bent, which
+palms flipped, and whether the hands should move around the stick rings.
+The window shows the current and the next segment with a countdown bar, so
+the participant changes pose *on the beat* instead of reacting to a
+command (reaction to "now!" is 200-400 ms late, which would make the first
+frames of every press wrongly labelled; this is called label noise).
+
+Frames close to a boundary between two different targets are still
+recorded but marked as "transition": the hand is moving between poses and
+the label there is not trustworthy. Training and metrics ignore them; a
+sequence model may still see them as context.
+
+The timeline is random (order of fingers, hold times) but fully defined by
+the seed, which is saved with the recording, so a session can be rebuilt.
+Only pure logic here, no camera: see tests/test_protocol.py.
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+from itertools import product
+
+from gamepad.features import Finger
+
+PROTOCOL_VERSION = 1
+SIDES = ("L", "R")
+SIDE_NAMES = {"L": "LEFT", "R": "RIGHT"}
+
+INTRO_S = 5.0          # get ready, not labelled
+NEUTRAL_BLOCK_S = 25.0  # long rest: false activations, and fatigue over the session
+MOVE_REST_S = 20.0      # rest while moving the hands around the rings
+TRANSITION_S = 0.25     # +- around every change of target: label not trusted
+HOLD_CHOICES_S = (0.3, 0.8, 1.5, 2.0)  # 0.3 s = a quick tap
+GAP_RANGE_S = (1.0, 2.0)               # relaxed hand between two presses
+SINGLE_REPEATS = 2
+COMBOS_PER_SESSION = 8
+MOVING_PRESSES = 10
+
+Key = tuple[str, Finger]  # ("R", Finger.INDEX)
+
+
+@dataclass(frozen=True)
+class Target:
+    """What the hands should do during one segment."""
+
+    bent: frozenset[Key] = frozenset()      # fingers bent; all others straight
+    flipped: frozenset[str] = frozenset()   # sides with the back of the hand to the camera
+    move: bool = False                      # hands travel around the stick rings
+
+    def text(self) -> str:
+        """Short instruction for the window (OpenCV cannot draw Cyrillic, so English)."""
+        parts = [f"{SIDE_NAMES[s]} {f.value.upper()}" for s, f in sorted(self.bent)]
+        parts += [f"FLIP {SIDE_NAMES[s]} palm" for s in sorted(self.flipped)]
+        text = " + ".join(parts) if parts else "RELAX both hands"
+        return text + (" (keep MOVING)" if self.move else "")
+
+
+NEUTRAL = Target()
+
+
+@dataclass(frozen=True)
+class Segment:
+    start_s: float
+    end_s: float
+    target: Target
+    kind: str  # intro, neutral, single, combo, flip, move_rest, move_single
+
+    @property
+    def labelled(self) -> bool:
+        return self.kind != "intro"
+
+
+@dataclass(frozen=True)
+class Protocol:
+    seed: int
+    segments: list[Segment] = field(default_factory=list)
+    version: int = PROTOCOL_VERSION
+
+    @property
+    def duration_s(self) -> float:
+        return self.segments[-1].end_s if self.segments else 0.0
+
+    def index_at(self, t: float) -> int | None:
+        """Index of the segment that contains time t (seconds from start), None after the end."""
+        for i, seg in enumerate(self.segments):
+            if seg.start_s <= t < seg.end_s:
+                return i
+        return None
+
+    def phase_at(self, t: float) -> str:
+        """"intro", "hold" (label trusted), "transition" (near a change) or "done"."""
+        i = self.index_at(t)
+        if i is None:
+            return "done"
+        seg = self.segments[i]
+        if not seg.labelled:
+            return "intro"
+        # Only boundaries where the target really changes count: two
+        # neutral segments in a row are one long rest for the hand.
+        prev_differs = i > 0 and self.segments[i - 1].target != seg.target
+        next_differs = i + 1 < len(self.segments) and self.segments[i + 1].target != seg.target
+        if (prev_differs and t - seg.start_s < TRANSITION_S) or \
+           (next_differs and seg.end_s - t < TRANSITION_S):
+            return "transition"
+        return "hold"
+
+
+class _Builder:
+    def __init__(self, rng: random.Random) -> None:
+        self.rng = rng
+        self.t = 0.0
+        self.segments: list[Segment] = []
+
+    def add(self, target: Target, duration: float, kind: str) -> None:
+        self.segments.append(Segment(round(self.t, 3), round(self.t + duration, 3), target, kind))
+        self.t += duration
+
+    def press(self, target: Target, kind: str, rest: Target = NEUTRAL) -> None:
+        """Relaxed gap, then the pose for a random hold time."""
+        self.add(rest, self.rng.uniform(*GAP_RANGE_S), kind)
+        self.add(target, self.rng.choice(HOLD_CHOICES_S), kind)
+
+
+def all_keys() -> list[Key]:
+    return [(side, finger) for side in SIDES for finger in Finger]
+
+
+def build_protocol(seed: int) -> Protocol:
+    """One session, about 4 minutes. Same seed -> same timeline."""
+    rng = random.Random(seed)
+    b = _Builder(rng)
+    b.add(NEUTRAL, INTRO_S, "intro")
+    b.add(NEUTRAL, NEUTRAL_BLOCK_S, "neutral")
+
+    # Every finger on its own, in random order.
+    singles = all_keys() * SINGLE_REPEATS
+    rng.shuffle(singles)
+    for key in singles:
+        b.press(Target(bent=frozenset({key})), "single")
+
+    # Two buttons at once. Pairs across the hands, plus thumb + finger on one
+    # hand (bending two long fingers of one hand alone is hard to do).
+    cross = [frozenset({("L", a), ("R", c)}) for a, c in product(Finger, Finger)]
+    same = [frozenset({(s, Finger.THUMB), (s, f)}) for s in SIDES for f in Finger if f != Finger.THUMB]
+    for bent in rng.sample(cross + same, COMBOS_PER_SESSION):
+        b.press(Target(bent=bent), "combo")
+
+    # Palm flips: each hand alone and both together, twice.
+    flips = [frozenset({"L"}), frozenset({"R"}), frozenset(SIDES)] * 2
+    rng.shuffle(flips)
+    for flipped in flips:
+        b.press(Target(flipped=flipped), "flip")
+
+    b.add(NEUTRAL, NEUTRAL_BLOCK_S, "neutral")
+
+    # Hard cases: the hands move as when steering, with and without presses.
+    moving = Target(move=True)
+    b.add(moving, MOVE_REST_S, "move_rest")
+    for key in rng.sample(all_keys(), MOVING_PRESSES):
+        b.press(Target(bent=frozenset({key}), move=True), "move_single", rest=moving)
+
+    # Last rest: compare with the first one to see fatigue.
+    b.add(NEUTRAL, NEUTRAL_BLOCK_S, "neutral")
+    return Protocol(seed=seed, segments=b.segments)

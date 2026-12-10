@@ -22,6 +22,7 @@ from gamepad.agents.output import NullOutput, OutputAgent
 from gamepad.agents.perception import PerceptionAgent
 from gamepad.agents.recognition import RecognitionAgent
 from gamepad.control import GamepadController
+from gamepad.framelog import FrameLog
 from gamepad.latency import LatencyStats, RateMeter
 from gamepad.latest import LatestSlot
 from gamepad.messages import GamepadState, RecognizedMsg, TrackedMsg
@@ -30,7 +31,7 @@ from gamepad.output import create_output
 
 class Pipeline:
     def __init__(self, cfg: dict, model, output_name: str = "none",
-                 keep_latency_samples: bool = False) -> None:
+                 keep_latency_samples: bool = False, log_frames: bool = False) -> None:
         pcfg = cfg["pipeline"]
         self.stop = threading.Event()
 
@@ -47,6 +48,8 @@ class Pipeline:
         self.latency = LatencyStats(window_s, keep_all=keep_latency_samples)
         self.camera_fps = RateMeter(window_s)
         self.output_rate = RateMeter(window_s)
+        # What happened in every frame (scores, buttons), only when asked: see framelog.py.
+        self.frame_log = FrameLog() if log_frames else None
 
         def make_output():
             return NullOutput() if output_name == "none" else create_output(output_name)
@@ -56,7 +59,7 @@ class Pipeline:
             RecognitionAgent(model, cfg["camera"]["mirror"], self.tracked, self.recognized,
                              self.stop),
             ControlAgent(GamepadController(cfg), self.recognized, self.state, self.view,
-                         self.commands, self.stop),
+                         self.commands, self.stop, self.frame_log),
             OutputAgent(make_output, self.state, self.stop, pcfg["output_hz"],
                         pcfg["stale_after_s"], self.latency, self.output_rate),
         ]

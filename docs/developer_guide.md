@@ -1,0 +1,366 @@
+# Developer Guide: Gesture-Controlled Virtual Gamepad
+
+> Documentation licence: [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+> Code licence: Apache 2.0 (see `LICENSE`).
+
+Status: work in progress. Sections marked *(to be written)* are filled in as the
+corresponding modules are reviewed.
+
+## 1. Overview
+
+A webcam tracks both hands and the program exposes a **virtual Xbox 360
+gamepad**, so games (Steam or any game that supports an Xbox controller) can
+be played with hand gestures and no controller hardware.
+
+- Each hand moves inside its own **ring** on the screen; the palm position
+  relative to the ring centre drives that hand's stick.
+- Each finger is a button; turning the back of the hand to the camera is a
+  trigger.
+- Neutral pose (relaxed open hand, palm to the camera) gives no input.
+
+| Control | Left hand | Right hand |
+|---|---|---|
+| Stick | Left stick | Right stick |
+| Index | D-pad up | A |
+| Middle | D-pad down | B |
+| Ring | D-pad left | X |
+| Little | D-pad right | Y |
+| Thumb | LB | RB |
+| Back of hand to camera | LT | RT |
+
+The finger-to-button layout lives in `config.yaml` (`controls`).
+
+Research question: which gesture-recognition approach gives the best
+trade-off between accuracy, false activations and latency for real-time game
+control. The rule baseline described here is the first approach; learned
+models plug into the same interface (section 6.4).
+
+## 2. Architecture
+
+The program is a pipeline of four **agents**, each running in its own thread
+of one Python process:
+
+```
+PerceptionAgent --tracked--> RecognitionAgent --recognized--> ControlAgent
+ camera + MediaPipe           features + model                 hysteresis, sticks
+                                                                 |        |
+                         OutputAgent (60 Hz) <------state--------+        |
+                         debug window (main thread) <---view--------------+
+                         debug window --commands (queue)--> ControlAgent
+```
+
+| Agent | Perceives | Acts / produces | Code |
+|---|---|---|---|
+| Perception | camera frames | 21 landmarks per hand, hand side | `agents/perception.py`, `tracking.py` |
+| Recognition | landmarks | features, per-finger score in [0, 1] | `agents/recognition.py`, `features.py`, `models/` |
+| Control | scores, palm side, palm position | one `GamepadState` | `agents/control.py`, `control.py`, `filters.py` |
+| Output | newest `GamepadState` | virtual gamepad updates at a fixed 60 Hz | `agents/output.py`, `output/` |
+
+### 2.1 Communication between agents
+
+- Agents exchange small immutable dataclasses (`messages.py`). Each message
+  carries `times`, a dict of `time.perf_counter()` stamps added by every stage
+  (`capture`, `tracked`, `recognized`, `controlled`, `sent`), so the delay of
+  every stage is measurable.
+- Between two agents there is a **`LatestSlot`** (`latest.py`): a mailbox for
+  one message where a new message replaces an unread old one. Delay can never
+  build up; a slow stage skips frames, and skipped messages are counted
+  (`LatestSlot.dropped`).
+- The output agent does not wait for messages: every 1/60 s it sends the
+  newest state (`LatestSlot.peek`). If no new frame arrived for
+  `pipeline.stale_after_s`, it sends a released pad (fail-safe).
+- Commands from the window to the control agent (place the rings again) go
+  through a normal `queue.Queue`, because none may be lost.
+- Threads share one `threading.Event` as the stop signal. An exception in an
+  agent is stored, the stop signal is set and the main thread reports it.
+
+### 2.2 Why threads
+
+OpenCV capture and MediaPipe inference run in native code and release the
+GIL, and the Python parts of the pipeline take well under a millisecond, so
+threads in one process are enough. The gains are a fixed output rate
+independent of the camera, a debug window that cannot slow down the control,
+and per-stage latency measurement.
+
+`scripts/rules_demo.py` keeps the original single-loop version as a
+baseline for latency comparison.
+
+## 3. Installation
+
+Python 3.12, dependencies managed with [uv](https://docs.astral.sh/uv/)
+(`pyproject.toml`, `uv.lock`).
+
+```
+uv sync
+```
+
+Download the MediaPipe hand model to the path given in `config.yaml`
+(`paths.hand_model`, default `models/hand_landmarker.task`):
+<https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task>
+
+Platform-specific output:
+
+- **Windows** (games, latency measurements): `vgamepad` is installed by
+  `uv sync`; it needs the ViGEmBus driver. The camera uses the MSMF backend
+  (about 29 FPS at 640x480; DirectShow gave about 15 FPS).
+- **Linux** (development): `python-evdev` creates the pad through uinput; the
+  user needs write access to `/dev/uinput`.
+
+`data/` (calibrations, recordings, latency logs) and `models/` are not in
+git. Paths in the config may be absolute to point to a shared partition.
+
+## 4. Running
+
+| Command | Purpose |
+|---|---|
+| `uv run python scripts/calibrate.py --user NAME` | per-user calibration (section 6.3) |
+| `uv run python scripts/run.py --user NAME --output auto` | main program, threaded pipeline |
+| `uv run python scripts/run.py ... --log-latency` | also save per-frame stage times to CSV |
+| `uv run python scripts/run.py ... --log-frames` | also save per-frame finger angles, scores and buttons to CSV (`run_..._frames.csv`) |
+| `uv run python scripts/rules_demo.py` | single-loop baseline with the same view |
+| `uv run python scripts/fake_input_demo.py --output auto` | keyboard instead of hands, tests the output layer |
+| `uv run python scripts/read_gamepad.py` | shows what the OS sees from gamepads |
+| `uv run python scripts/hand_tracking_demo.py` | MediaPipe landmarks only |
+| `uv run python scripts/features_demo.py` | live values of the hand features |
+
+`--output`: `none`, `console`, `evdev` (Linux), `vgamepad` (Windows), or
+`auto` (the virtual pad of the current OS).
+
+In `run.py`: at the start hold each hand still for `stick.place_hold_s`
+seconds without pressing anything to place its stick ring; `r` places both
+rings again; `q`/Esc quits.
+
+## 5. Configuration (`config.yaml`)
+
+Loaded by `config.py` (`yaml.safe_load`). Relative paths are resolved from
+the repository root, not from the working directory.
+
+| Section | Keys | Meaning |
+|---|---|---|
+| `paths` | `hand_model`, `calibration_dir`, `latency_dir` | model weights, per-user calibrations, latency CSVs |
+| `camera` | `index`, `width`, `height`, `mirror` | capture device; `mirror` flips the image like a mirror |
+| `hand_tracking` | `num_hands`, `min_detection_confidence`, `min_presence_confidence`, `min_tracking_confidence` | MediaPipe thresholds: palm detector score; hand-presence score below which detection runs again; box overlap needed to keep tracking |
+| `controls` | `fingers.L/R`, `palm_flip` | finger and palm-flip to button mapping |
+| `rules` | `press_at`, `release_at` | hysteresis thresholds on the finger score |
+| `palm` | `back_press`, `back_release`, `edge_zone` | hysteresis on palm side; edge-on zone where finger buttons are frozen |
+| `stick` | `place_hold_s`, `place_tolerance`, `radius`, `dead_zone`, `min_cutoff`, `beta` | ring placement, ring size, dead zone, One Euro filter |
+| `pipeline` | `output_hz`, `stale_after_s`, `stats_window_s` | output rate, fail-safe timeout, statistics window |
+
+## 6. Modules
+
+### 6.1 Perception: `tracking.py`
+
+- `open_camera` opens the device (MSMF on Windows) and requests the
+  configured resolution. The request is not verified.
+- `create_landmarker` loads MediaPipe Hand Landmarker in `VIDEO` mode:
+  synchronous calls, tracking between frames, so the palm detector runs only
+  when a hand is lost. Timestamps passed to it must increase strictly.
+- Two landmark sets per hand, both `(21, 3)` numpy arrays:
+  `image_points` (x, y normalised to the frame, z relative depth) and
+  `world_points` (metres, origin near the hand centre).
+- `side_labels` assigns `L`/`R` by position on screen, taking `mirror` into
+  account. MediaPipe's handedness label is not used because it can swap when
+  a hand turns its back to the camera, which is exactly the trigger gesture.
+- `HandTracker.read()` returns a `TrackedFrame` (BGR image, timestamp,
+  hands by side). The frame is converted BGR→RGB before inference.
+
+Known limits: the `capture` stamp is taken when `read()` returns, so camera
+exposure and driver buffering are not included in measured latency; if
+processing is slower than the camera, buffered frames add hidden delay.
+
+### 6.2 Features: `features.py`
+
+`compute_features` turns one hand's landmarks into `HandFeatures`:
+
+| Feature | Computed from | Definition | Invariant to |
+|---|---|---|---|
+| `bend[finger]` (index..pinky) | `world_points` | sum of angles between consecutive bones, wrist→MCP→PIP→DIP→tip | position, size, rotation |
+| `bend[thumb]` | `world_points` | `100·(1 − d(thumb tip, pinky MCP) / d(index MCP, pinky MCP))`; the thumb folds by rotating at its base, joint angles barely change | size, distance |
+| `palm_facing` | `image_points` in pixels | sine of the angle between wrist→index MCP and wrist→pinky MCP (2D cross product), sign corrected for hand side and mirroring; about +0.5 palm, −0.5 back, ~0 edge-on | position, size |
+| `palm_center` | `image_points` in pixels | mean of wrist and four MCP joints (they barely move when fingers bend) | finger bending |
+| `scale` | `image_points` in pixels | wrist → middle MCP distance | finger bending |
+
+Normalised image coordinates are converted to pixels first because the
+frame is not square. `FEATURE_VERSION` is stored with calibrations; a
+calibration made with another version is refused.
+
+### 6.3 Calibration: `calibration.py`, `scripts/calibrate.py`
+
+Six poses are recorded for both hands at once: neutral, then each finger
+bent on its own. Each pose has a 2.5 s preparation phase (frames discarded,
+to keep transition frames out) and 1.5 s of recording. For every pose the
+**median** bend of every finger is stored (robust to single bad frames),
+giving a 6×5 matrix per hand in `<calibration_dir>/<user>.yaml`; raw
+landmarks go to `<user>_raw.npz` for later feature experiments.
+
+The rule model uses the neutral row and the diagonal. Off-diagonal values
+measure how much other fingers move along (finger coupling), which bounds
+the false activation margin.
+
+### 6.4 Rule baseline: `models/rule.py`
+
+`RuleModel.predict(features) -> {Finger: score}` with
+`score = clip((bend − neutral) / (bent − neutral), 0, 1)`: per-finger,
+per-user min-max scaling. Fingers with a non-positive calibrated range
+always score 0; an uncalibrated hand returns `{}` (treated as no input).
+
+Any recognition model must provide the same `predict` method; the rest of
+the pipeline does not change. Note that a rule score is a geometric
+fraction, while a learned model's output is a probability, so thresholds
+must be chosen per model for a fair comparison.
+
+### 6.5 Control: `control.py`, `filters.py`
+
+- `Hysteresis`: a two-threshold switch (on at `press_at`, off at
+  `release_at`) against flicker when a score hovers near one threshold.
+- `HandController`: one switch per finger plus the palm flip (on `−facing`).
+  Hand lost or not calibrated → all its buttons released (fail-safe).
+  Within `edge_zone` the finger switches keep their state.
+- `OneEuroFilter` (Casiez, Roussel, Vogel, CHI 2012): exponential smoothing
+  whose cutoff frequency grows with the (smoothed) speed:
+  `cutoff = min_cutoff + beta·|speed|`. Strong smoothing at rest removes
+  jitter; weak smoothing during fast moves avoids lag. Reset when the hand
+  is lost.
+- `StickMapper`: places the ring where the filtered palm is held still for
+  `place_hold_s` without any button of that hand (centre = mean position,
+  radius = `radius` × median hand scale), then maps the palm offset to
+  `[-1, 1]` (image y inverted) through a radial dead zone with rescaling.
+  The ring is never moved automatically.
+- `GamepadController`: both hands → one frozen `GamepadState`; `view()`
+  methods give frozen copies for the debug window.
+
+Known limits: the ring is fixed in pixels, so moving towards or away from
+the camera changes stick sensitivity (press `r`); one frame without a hand
+releases its buttons; there is no minimum press duration.
+
+### 6.6 Messages: `messages.py`
+
+The protocol between agents. All messages are frozen dataclasses.
+
+- `Button` (`StrEnum`): the 12 digital inputs; triggers are digital in this
+  version. `Stick` = `(x, y)`, each in `[-1, 1]`, x right, y up (Xbox
+  convention).
+- `GamepadState`: the **full** state at one moment (sticks and the set of
+  held buttons), not a list of changes. Sending it again is harmless and a
+  lost message is repaired by the next one, which is what makes latest-only
+  slots and a fixed-rate output possible. `GamepadState()` is the neutral
+  pad. `timestamp` and `times` are excluded from equality, so `==` compares
+  inputs only. Stick ranges are validated on creation.
+- `TrackedMsg` (perception → recognition), `RecognizedMsg`
+  (recognition → control). The camera frame travels by reference for the
+  debug window; messages must not be modified after sending.
+
+### 6.7 Output layer: `output/`
+
+The only platform-specific part. `GamepadOutput` (`base.py`) is an abstract
+class with `send(state)` (apply the whole state; called at 60 Hz) and
+`close()`; it is a context manager so the virtual device is always removed.
+`create_output(name)` picks an implementation and imports it lazily
+(`evdev` exists only on Linux, `vgamepad` only on Windows).
+
+| Implementation | Platform | How |
+|---|---|---|
+| `VgamepadOutput` | Windows | `vgamepad` → ViGEmBus driver → virtual Xbox 360 pad seen through XInput. Each `send` resets the report, sets the full state and calls `update()`. |
+| `EvdevOutput` | Linux | uinput device with the name, USB ids, buttons and axes of the kernel's Xbox 360 driver (xpad), so SDL and Steam apply the Xbox mapping. Sticks are 16-bit axes with y inverted (Linux y grows down), triggers 0–255, D-pad is a hat axis pair; `syn()` makes one report atomic. |
+| `ConsoleOutput` | any | prints the state when it changes |
+| `NullOutput` (`agents/output.py`) | any | sends nothing; for measuring the pipeline |
+
+`scripts/read_gamepad.py` shows what SDL (the layer used by Steam and most
+games) sees, to check an output end to end.
+
+D-pad: opposite directions may be held together (as sent on Windows). On
+Linux the D-pad of an Xbox 360 pad is a hat axis pair that cannot hold up
+and down at once, so there they cancel out; Linux is only used for
+development. Triggers are sent as fully pressed or released.
+
+Known risk: ViGEmBus is no longer maintained by its author; it works on the
+test machine, but future Windows updates may break it.
+
+### 6.8 Pipeline and agents: `latest.py`, `latency.py`, `agents/`, `pipeline.py`
+
+- `LatestSlot`: one-message mailbox guarded by a `threading.Condition`.
+  `put` replaces the message and wakes the reader; `get(timeout)` waits for a
+  message not yet taken (one reader per slot); `peek` returns the newest
+  message without waiting or taking it. `dropped` counts messages replaced
+  before they were read.
+- `Agent` (`agents/base.py`): a `threading.Thread` whose `run` calls the
+  subclass's `loop`, stores any exception in `error` and sets the shared stop
+  event. Resources (camera, virtual pad) are opened inside the thread that
+  uses them. Loops wait at most `POLL_S` (0.1 s) for a message, then check
+  the stop event.
+- `PerceptionAgent`: `HandTracker.read()` → `TrackedMsg`; counts camera FPS.
+- `RecognitionAgent`: features + `model.predict` → `RecognizedMsg`.
+- `ControlAgent`: applies window commands between frames, runs
+  `GamepadController`, publishes `GamepadState` and a `ControlSnapshot`.
+- `OutputAgent`: every `1/output_hz` s sends the newest state, or the
+  neutral state if it is older than `stale_after_s`; records the stage
+  delays the first time each state is sent. The next tick is scheduled from
+  the previous deadline, not from "now", so sleep errors do not accumulate;
+  after falling behind by more than a period it restarts from now instead of
+  sending a burst. Sends the neutral state before closing.
+- `latency.py`: `stage_delays_ms` turns `times` into delays per stage
+  (`perception`, `recognition`, `control`, `output`, `total`);
+  `LatencyStats` keeps a sliding window and reports median and 95th
+  percentile, optionally every sample for CSV; `RateMeter` gives events per
+  second. All use `time.perf_counter()` and a lock.
+- `Pipeline`: creates the slots, measurement objects and agents and connects
+  them; a context manager that starts all agents and on exit sets the stop
+  event and joins them. `error` returns the first agent error.
+
+Threads, not processes: Python code holds the GIL, but OpenCV and MediaPipe
+release it in native code and the Python stages take well under 1 ms.
+
+### 6.9 Debug window: `overlay.py`, `scripts/run.py`
+
+OpenCV windows must be driven from the main thread, so `run.py` keeps only
+the window there: it takes the newest `ControlSnapshot`, draws on a copy of
+the frame (landmarks, rings, hand panels from `overlay.py`) and adds camera
+FPS, output rate, median/p95 delay per stage and dropped messages.
+`cv2.waitKey` both reads keys and keeps the window responsive. Keys and
+window closing end the loop; `r` is sent to the control agent as a command.
+With `--log-latency` the per-frame stage times are written after the
+pipeline has stopped.
+
+## 7. Measurement
+
+In-process latency (`run.py --log-latency`, one CSV row per frame): stamps
+`capture`, `tracked`, `recognized`, `controlled`, `sent` and the stage
+delays in ms. First measurement, Linux, headless, rule model, 6 s:
+
+| Stage | Median ms | p95 ms |
+|---|---|---|
+| perception (MediaPipe) | 15.1 | 15.9 |
+| recognition | 0.0 | 0.1 |
+| control | 0.1 | 0.1 |
+| output (wait for the 60 Hz tick) | 9.0 | 14.0 |
+| total | 24.3 | 28.5 |
+
+Camera 30 FPS, output 60 Hz, no dropped messages between agents. These
+numbers start when `read()` returns a frame and end when the state is
+handed to the driver: camera exposure and transfer, and the game's own
+input handling, are not included. End-to-end latency will be measured with
+a slow-motion phone video showing the hand and the screen.
+
+*(to be written: per-finger metrics, false activation rate in the neutral
+pose, robustness tests.)*
+
+## 8. Tests
+
+```
+uv run pytest
+```
+
+Tests do not need a camera or a virtual pad: `LatestSlot`, latency
+statistics, the 60 Hz output agent with a recording output, hand side
+labelling.
+
+## 9. External resources
+
+| Resource | Use | Licence |
+|---|---|---|
+| [MediaPipe Hand Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker) | hand landmarks | Apache 2.0 |
+| [OpenCV](https://opencv.org/) | camera capture, drawing | Apache 2.0 |
+| [vgamepad](https://github.com/yannbouteiller/vgamepad) + [ViGEmBus](https://github.com/nefarius/ViGEmBus) | virtual Xbox 360 pad on Windows | MIT / BSD-3-Clause |
+| [python-evdev](https://github.com/gvalkov/python-evdev) | virtual pad on Linux (uinput) | BSD-3-Clause |
+| [One Euro filter](https://gery.casiez.net/1euro/) | stick smoothing | paper: Casiez, Roussel, Vogel, CHI 2012 |
+| [HaGRID](https://github.com/hukenovs/hagrid) | planned: pre-training and robustness checks | to be verified before publishing models |

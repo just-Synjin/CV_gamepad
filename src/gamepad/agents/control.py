@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from gamepad.agents.base import POLL_S, Agent
 from gamepad.control import GamepadController, HandView, RingView
 from gamepad.features import Finger, HandFeatures
+from gamepad.framelog import FrameLog
 from gamepad.latest import LatestSlot
 from gamepad.messages import GamepadState, RecognizedMsg
 from gamepad.tracking import TrackedFrame
@@ -38,11 +39,13 @@ class ControlSnapshot:
 class ControlAgent(Agent):
     def __init__(self, controller: GamepadController, inp: LatestSlot[RecognizedMsg],
                  state_out: LatestSlot[GamepadState], view_out: LatestSlot[ControlSnapshot],
-                 commands: queue.Queue, stop: threading.Event) -> None:
+                 commands: queue.Queue, stop: threading.Event,
+                 frame_log: FrameLog | None = None) -> None:
         super().__init__("control", stop)
         self.controller = controller
         self.inp, self.state_out, self.view_out = inp, state_out, view_out
         self.commands = commands
+        self.frame_log = frame_log
 
     def loop(self) -> None:
         while self.running:
@@ -54,6 +57,8 @@ class ControlAgent(Agent):
             # A frozen dataclass cannot be changed, replace() makes a copy with new times.
             state = dataclasses.replace(state, times={**msg.times, "controlled": time.perf_counter()})
             self.state_out.put(state)
+            if self.frame_log is not None:
+                self.frame_log.add(msg.features, msg.scores, state)
             self.view_out.put(ControlSnapshot(
                 frame=msg.frame, features=msg.features, scores=msg.scores, state=state,
                 hands={side: h.view() for side, h in self.controller.hands.items()},

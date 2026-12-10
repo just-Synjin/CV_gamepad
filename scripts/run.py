@@ -8,8 +8,10 @@ rate, delay of every stage (median / 95th percentile) and dropped messages.
 rules_demo.py stays as the single-loop version to compare against.
 
 Run:  uv run python scripts/run.py [--user NAME] [--output none|console|evdev|vgamepad|auto]
-                                   [--log-latency]
+                                   [--log-latency] [--log-frames]
       --log-latency writes one CSV row per frame into paths.latency_dir.
+      --log-frames writes finger angles, scores and buttons per frame
+      (run_..._frames.csv next to it), to trace false presses.
 Keys: r places the stick rings again, q or Esc quits (closing the window too).
 """
 
@@ -80,6 +82,8 @@ def main() -> None:
     parser.add_argument("--output", choices=("none",) + OUTPUT_NAMES, default="none")
     parser.add_argument("--log-latency", action="store_true",
                         help="save every frame's stage times to a CSV file")
+    parser.add_argument("--log-frames", action="store_true",
+                        help="save every frame's finger angles, scores and buttons to a CSV file")
     args = parser.parse_args()
     cfg = load_config(args.config)
 
@@ -95,7 +99,7 @@ def main() -> None:
     window_sized = False
     started = datetime.now()
     with Pipeline(cfg, RuleModel(calibration), args.output,
-                  keep_latency_samples=args.log_latency) as pipe:
+                  keep_latency_samples=args.log_latency, log_frames=args.log_frames) as pipe:
         while not pipe.stop.is_set():
             # Wait for the next snapshot. The window may be slower than the
             # camera: it then simply skips frames (counted as "view" drops),
@@ -124,6 +128,10 @@ def main() -> None:
         path = resolve_path(cfg["paths"]["latency_dir"]) / f"run_{started:%Y%m%d_%H%M%S}.csv"
         rows = pipe.latency.save_csv(path)
         print(f"Saved {rows} latency rows to {path}")
+    if args.log_frames:
+        path = resolve_path(cfg["paths"]["latency_dir"]) / f"run_{started:%Y%m%d_%H%M%S}_frames.csv"
+        rows = pipe.frame_log.save_csv(path)
+        print(f"Saved {rows} frame rows to {path}")
     if pipe.error is not None:
         raise SystemExit(f"Stopped because an agent crashed: {pipe.error!r}")
 
