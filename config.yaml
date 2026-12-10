@@ -7,6 +7,8 @@ paths:
   calibration_dir: data/calibration
   # Latency logs of scripts/run.py --log-latency (one CSV per run).
   latency_dir: data/latency
+  # Dataset sessions of scripts/record_dataset.py: <recordings_dir>/<participant>/<session>/.
+  recordings_dir: data/recordings
 
 camera:
   index: 0

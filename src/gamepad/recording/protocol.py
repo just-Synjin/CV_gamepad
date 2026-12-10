@@ -91,6 +91,25 @@ class Protocol:
                 return i
         return None
 
+    def run_at(self, t: float) -> tuple[float, float, Segment | None]:
+        """The stretch of time around t where the pose stays the same:
+        (start, end, next segment with a different pose or None).
+
+        Neighbouring segments may ask for the same pose (rest, then rest);
+        for the hand that is one long rest, so the countdown bar in the
+        window runs to the next *real* change of pose."""
+        i = self.index_at(t)
+        if i is None:
+            return self.duration_s, self.duration_s, None
+        target = self.segments[i].target
+        first = last = i
+        while first > 0 and self.segments[first - 1].target == target:
+            first -= 1
+        while last + 1 < len(self.segments) and self.segments[last + 1].target == target:
+            last += 1
+        following = self.segments[last + 1] if last + 1 < len(self.segments) else None
+        return self.segments[first].start_s, self.segments[last].end_s, following
+
     def phase_at(self, t: float) -> str:
         """"intro", "hold" (label trusted), "transition" (near a change) or "done"."""
         i = self.index_at(t)

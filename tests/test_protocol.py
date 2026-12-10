@@ -46,3 +46,12 @@ def test_target_text():
     assert Target().text() == "RELAX both hands"
     t = Target(bent=frozenset({("R", Finger.INDEX), ("L", Finger.THUMB)}), move=True)
     assert t.text() == "LEFT THUMB + RIGHT INDEX (keep MOVING)"
+
+
+def test_run_joins_equal_neighbours():
+    p = build_protocol(5)
+    # intro (0-5 s) and the first rest (5-30 s) are the same pose: one run.
+    start, end, following = p.run_at(2.0)
+    assert start == 0.0 and end >= 30.0
+    assert following is not None and following.target != NEUTRAL
+    assert p.run_at(p.duration_s + 1) == (p.duration_s, p.duration_s, None)
