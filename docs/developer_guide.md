@@ -331,11 +331,15 @@ Participants record at home (different cameras and rooms) following
 `docs/participants/consent_ru.md`. Participants are pseudonyms `P01`, `P02`,
 ...; the mapping to real people is kept outside the repository.
 
-- `recording/protocol.py`: the session timeline (~3.7 min), built from a
-  seed that is saved with the recording. Blocks: rest (25 s, three times, to
-  measure false activations and fatigue), every finger alone twice with hold
-  times 0.3-2 s, 8 two-button combinations, 6 palm flips, and presses while
-  the hands move around the stick rings. The window shows a countdown bar,
+- `recording/protocol.py`: the session timeline (~5.3 min), built from a
+  seed that is saved with the recording. Blocks: rest (15 s, three times, to
+  measure false activations and fatigue), every finger alone twice, 5
+  two-button combinations, 6 palm flips, and 6 presses while the hands move
+  around guide rings (drawn around each hand when the block starts, with a
+  dot to follow, one lap per 3 s). Every pose is held 1.5-3 s and followed by a 4-5 s
+  rest, with the next pose shown the whole time: versions 1 and 2 (1-2 s and
+  2.5-3.5 s rests, holds from 0.3 s) did not leave time to read the next pose.
+  The window shows a countdown bar,
   and the participant changes pose when it is full: cued timing is far more
   precise than reacting to "now". Frames within 0.25 s of a change of target
   are labelled `transition` and ignored by training and metrics.

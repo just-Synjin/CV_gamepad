@@ -1,4 +1,4 @@
-"""Record one labelled dataset session (about 4 minutes) for one participant.
+"""Record one labelled dataset session (about 5 minutes) for one participant.
 
 The window tells the participant what to do and when: the current pose in
 big letters, the next one below it, and a bar that fills up until the
@@ -18,6 +18,7 @@ Keys: SPACE starts, q or Esc stops early (what was recorded is kept, marked abor
 """
 
 import argparse
+import math
 import random
 import re
 import shutil
@@ -25,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from gamepad.calibration import calibration_path
 from gamepad.config import DEFAULT_CONFIG, load_config, resolve_path
@@ -35,11 +37,62 @@ from gamepad.tracking import HandTracker
 
 WINDOW = "Recording (SPACE start, q stop)"
 CONDITIONS = ("normal", "lowlight", "backlight", "far", "close", "other")
-WARN_BEFORE_S = 1.5  # the "NEXT" line lights up this long before a change
+WARN_BEFORE_S = 1.5  # NEXT turns yellow this long before a change (and during every rest)
+ORANGE = (0, 160, 255)
+HEADER_H = 96        # dark strip at the top that holds the text
+GUIDE_RADIUS = 0.4   # ring radius in hand sizes (wrist -> middle knuckle): small, hand stays in frame
+GUIDE_LAP_S = 3.0    # one lap of the dot around the ring
+PALM_POINTS = [0, 5, 9, 13, 17]  # wrist and the four knuckles
+
+
+class MoveGuide:
+    """Rings for the blocks where the hands must keep moving.
+
+    When such a block starts, each ring is placed around the hand where it
+    is at that moment and then stays fixed; a dot runs around it and the
+    hand follows the dot. Rings placed at fixed spots on the screen would
+    not match where a participant holds the hands."""
+
+    def __init__(self) -> None:
+        self.rings: dict[str, tuple[tuple[int, int], int]] = {}  # side -> (centre, radius) in pixels
+
+        self.palms: dict[str, tuple[int, int]] = {}  # where each palm is now
+
+    def update(self, tf, active: bool) -> None:
+        self.palms.clear()
+        if not active:
+            self.rings.clear()  # next moving block: placed again around the hands
+            return
+        h, w = tf.image.shape[:2]
+        for side, hand in tf.hands.items():
+            px = hand.image_points[:, :2] * (w, h)
+            cx, cy = px[PALM_POINTS].mean(axis=0)
+            self.palms[side] = (int(cx), int(cy))
+            if side not in self.rings:
+                radius = max(GUIDE_RADIUS * float(np.linalg.norm(px[9] - px[0])), 30.0)
+                self.rings[side] = ((int(cx), int(cy)), int(radius))
+
+    def draw(self, frame, t: float) -> None:
+        angle = 2 * math.pi * t / GUIDE_LAP_S
+        for (cx, cy), r in self.rings.values():
+            cv2.circle(frame, (cx, cy), r, ORANGE, 2)
+            dot = (int(cx + r * math.cos(angle)), int(cy + r * math.sin(angle)))
+            cv2.circle(frame, dot, 9, ORANGE, -1)
+        for palm in self.palms.values():  # the point that has to follow the dot
+            cv2.circle(frame, palm, 6, WHITE, -1)
+            cv2.circle(frame, palm, 6, ORANGE, 2)
 
 
 def fmt_time(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def fit_text(frame, text: str, y: int, scale: float, color) -> None:
+    """Text that shrinks until it fits the frame width (long combos)."""
+    w = frame.shape[1] - 20
+    while scale > 0.4 and cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0][0] > w:
+        scale -= 0.05
+    put_text(frame, text, (10, y), scale, color, 2)
 
 
 def draw_prompt(frame, protocol: Protocol, t: float, hands_seen: int) -> None:
@@ -51,20 +104,29 @@ def draw_prompt(frame, protocol: Protocol, t: float, hands_seen: int) -> None:
     seg = protocol.segments[i]
     run_start, change_at, following = protocol.run_at(t)
     fraction = min(max((t - run_start) / max(change_at - run_start, 1e-6), 0.0), 1.0)
-
     active = bool(seg.target.bent or seg.target.flipped)
-    put_banner(frame, "NOW: " + seg.target.text(), GREEN if active else WHITE, y=34)
+
+    cv2.rectangle(frame, (0, 0), (w, HEADER_H), BLACK, -1)
+    fit_text(frame, "NOW: " + seg.target.text(), 36, 1.0, GREEN if active else WHITE)
     if following is not None:
-        soon = change_at - t < WARN_BEFORE_S
-        put_text(frame, "NEXT: " + following.target.text(), (10, 70), 0.6,
-                 YELLOW if soon else GRAY, 2)
+        # While resting, the next pose is what matters: show it bright the
+        # whole time, so there is time to read it before the bar is full.
+        soon = not active or change_at - t < WARN_BEFORE_S
+        fit_text(frame, "NEXT: " + following.target.text(), 76, 0.8, YELLOW if soon else GRAY)
+    if seg.target.move:
+        put_text(frame, "FOLLOW THE DOTS WITH YOUR HANDS", (10, HEADER_H + 30), 0.8, ORANGE, 2)
     if seg.kind == "intro":
-        put_text(frame, f"get ready {seg.end_s - t:.1f}", (10, 100), 0.7, YELLOW, 2)
+        put_text(frame, f"get ready {seg.end_s - t:.1f}", (10, HEADER_H + 30), 0.8, YELLOW, 2)
+    put_text(frame, f"{fmt_time(t)} / {fmt_time(protocol.duration_s)}", (w - 110, HEADER_H + 30),
+             0.6, WHITE, 2)
 
     # The countdown bar along the bottom: change pose when it is full.
-    cv2.rectangle(frame, (0, h - 28), (w, h), BLACK, -1)
-    cv2.rectangle(frame, (0, h - 28), (int(w * fraction), h), YELLOW, -1)
-    put_text(frame, f"{fmt_time(t)} / {fmt_time(protocol.duration_s)}", (w - 120, 100), 0.6, WHITE, 2)
+    cv2.rectangle(frame, (0, h - 36), (w, h), BLACK, -1)
+    cv2.rectangle(frame, (0, h - 36), (int(w * fraction), h), YELLOW, -1)
+    if following is not None:
+        # Black outline under white text: readable on the yellow and the black part.
+        put_text(frame, f"{change_at - t:.1f}", (w // 2 - 20, h - 10), 0.8, BLACK, 5)
+        put_text(frame, f"{change_at - t:.1f}", (w // 2 - 20, h - 10), 0.8, WHITE, 2)
     if hands_seen < 2:
         put_text(frame, "SHOW BOTH HANDS", (w // 2 - 120, h // 2), 0.9, RED, 2)
 
@@ -101,6 +163,7 @@ def main() -> None:
           f"about {protocol.duration_s / 60:.1f} min")
 
     writer: SessionWriter | None = None
+    guide = MoveGuide()
     start = 0.0
     finished = False
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
@@ -122,6 +185,9 @@ def main() -> None:
                     finished = True
                     break
                 writer.add(tf, t)
+                i = protocol.index_at(t)
+                guide.update(tf, active=i is not None and protocol.segments[i].target.move)
+                guide.draw(view, t)
                 draw_prompt(view, protocol, t, len(tf.hands))
 
             cv2.imshow(WINDOW, view)

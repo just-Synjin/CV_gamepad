@@ -26,19 +26,26 @@ from itertools import product
 
 from gamepad.features import Finger
 
-PROTOCOL_VERSION = 1
+# 2: slower (v1 was too fast to read: 1-2 s gaps, NEXT lit only 1.5 s ahead),
+#    no 0.3 s taps (with +-0.25 s transitions they had no trusted frame).
+# 3: rests and holds longer again (v2 still did not leave time to read the
+#    next pose and get ready).
+PROTOCOL_VERSION = 3
 SIDES = ("L", "R")
 SIDE_NAMES = {"L": "LEFT", "R": "RIGHT"}
 
 INTRO_S = 5.0          # get ready, not labelled
-NEUTRAL_BLOCK_S = 25.0  # long rest: false activations, and fatigue over the session
-MOVE_REST_S = 20.0      # rest while moving the hands around the rings
+NEUTRAL_BLOCK_S = 15.0  # long rest: false activations, and fatigue over the session
+MOVE_REST_S = 15.0      # rest while moving the hands around the rings
 TRANSITION_S = 0.25     # +- around every change of target: label not trusted
-HOLD_CHOICES_S = (0.3, 0.8, 1.5, 2.0)  # 0.3 s = a quick tap
-GAP_RANGE_S = (1.0, 2.0)               # relaxed hand between two presses
+# Holds long enough to read the next pose while holding this one.
+HOLD_CHOICES_S = (1.5, 2.0, 2.5, 3.0)
+# Relaxed hand between two presses: time to read the next pose and get
+# ready. The window shows the next pose during the whole gap.
+GAP_RANGE_S = (4.0, 5.0)
 SINGLE_REPEATS = 2
-COMBOS_PER_SESSION = 8
-MOVING_PRESSES = 10
+COMBOS_PER_SESSION = 5
+MOVING_PRESSES = 6
 
 Key = tuple[str, Finger]  # ("R", Finger.INDEX)
 
@@ -55,8 +62,9 @@ class Target:
         """Short instruction for the window (OpenCV cannot draw Cyrillic, so English)."""
         parts = [f"{SIDE_NAMES[s]} {f.value.upper()}" for s, f in sorted(self.bent)]
         parts += [f"FLIP {SIDE_NAMES[s]} palm" for s in sorted(self.flipped)]
-        text = " + ".join(parts) if parts else "RELAX both hands"
-        return text + (" (keep MOVING)" if self.move else "")
+        # Movement is not in the text: the window shows it on its own line,
+        # so the pose text stays short enough to read at a glance.
+        return " + ".join(parts) if parts else "RELAX both hands"
 
 
 NEUTRAL = Target()

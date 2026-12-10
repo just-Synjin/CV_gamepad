@@ -17,7 +17,7 @@ def test_segments_follow_each_other_without_gaps():
 
 def test_session_length_and_coverage():
     p = build_protocol(3)
-    assert 180 < p.duration_s < 330  # about 4 minutes
+    assert 180 < p.duration_s < 360  # 3 to 6 minutes
     bent = {key for seg in p.segments if seg.kind == "single" for key in seg.target.bent}
     assert bent == set(all_keys())  # every finger of both hands is asked for
     assert sum(seg.kind == "neutral" for seg in p.segments) == 3
@@ -45,13 +45,22 @@ def test_no_transition_between_two_equal_targets():
 def test_target_text():
     assert Target().text() == "RELAX both hands"
     t = Target(bent=frozenset({("R", Finger.INDEX), ("L", Finger.THUMB)}), move=True)
-    assert t.text() == "LEFT THUMB + RIGHT INDEX (keep MOVING)"
+    assert t.text() == "LEFT THUMB + RIGHT INDEX"
 
 
 def test_run_joins_equal_neighbours():
     p = build_protocol(5)
-    # intro (0-5 s) and the first rest (5-30 s) are the same pose: one run.
+    # intro, the first rest block and the gap before the first press are
+    # all "relaxed": one run that ends where the first press starts.
     start, end, following = p.run_at(2.0)
-    assert start == 0.0 and end >= 30.0
+    first_press = next(seg for seg in p.segments if seg.target != NEUTRAL)
+    assert start == 0.0 and end == first_press.start_s
     assert following is not None and following.target != NEUTRAL
     assert p.run_at(p.duration_s + 1) == (p.duration_s, p.duration_s, None)
+
+
+def test_every_hold_has_trusted_frames():
+    p = build_protocol(11)
+    for seg in p.segments:
+        if seg.target.bent or seg.target.flipped:
+            assert seg.end_s - seg.start_s > 2 * TRANSITION_S
