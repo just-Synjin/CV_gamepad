@@ -62,6 +62,7 @@ def hand_vector(image: np.ndarray, world: np.ndarray, side: str, mirrored: bool,
 class SessionData:
     """One session, one row per (frame, hand) where the hand was seen."""
 
+    folder: Path
     participant: str
     session: str
     condition: str
@@ -75,6 +76,7 @@ class SessionData:
     phase: np.ndarray      # (M,) intro / hold / transition
     kind: np.ndarray       # (M,) block: neutral, single, combo, fist, ...
     move: np.ndarray       # (M,) hands moving around the guide rings
+    n_frames: int = 0      # frames in the session, also those where no hand was seen
 
     @property
     def hold(self) -> np.ndarray:
@@ -114,7 +116,7 @@ def load_session(folder: Path) -> SessionData:
             cols["move"].append(int(row["move"]))
     n_feat = len(FEATURE_NAMES)
     return SessionData(
-        participant=str(meta["participant"]), session=folder.name,
+        folder=folder, participant=str(meta["participant"]), session=folder.name,
         condition=str(meta.get("condition", "")),
         protocol_version=int(meta.get("protocol_version", 0)),
         X=np.array(cols["X"], dtype=np.float32).reshape(-1, n_feat),
@@ -123,6 +125,7 @@ def load_session(folder: Path) -> SessionData:
         side=np.array(cols["side"]), frame=np.array(cols["frame"], dtype=np.int32),
         t=np.array(cols["t"]), phase=np.array(cols["phase"]), kind=np.array(cols["kind"]),
         move=np.array(cols["move"], dtype=np.int8),
+        n_frames=len(rows),
     )
 
 

@@ -121,6 +121,7 @@ git. Paths in the config may be absolute to point to a shared partition.
 | `uv run python scripts/record_dataset.py --participant P03 --condition normal` | record one labelled dataset session (section 6.10) |
 | `uv run python scripts/download_model.py` | fetch the MediaPipe hand model |
 | `uv run python scripts/check_recordings.py [--csv FILE]` | unpack participants' zips and check every session (section 6.10) |
+| `uv run python scripts/evaluate.py --model rule` | metrics of a finger model on the recorded sessions (section 6.11) |
 | `uv run python scripts/rules_demo.py` | single-loop baseline with the same view |
 | `uv run python scripts/fake_input_demo.py --output auto` | keyboard instead of hands, tests the output layer |
 | `uv run python scripts/read_gamepad.py` | shows what the OS sees from gamepads |
@@ -373,6 +374,34 @@ behind the bar or a shallow calibration. Nothing is deleted.
 Splits are by participant, never by frame or segment (section on data in
 `CLAUDE.md`).
 
+### 6.11 Dataset and evaluation: `dataset.py`, `evaluation.py`, `scripts/evaluate.py`
+
+`dataset.py` turns session folders into arrays. One sample is one hand in
+one frame; the left hand is mirrored (x -> -x) so one model serves both
+hands. 69 features: the 21 world landmarks relative to the wrist and divided
+by the hand size (63), the five bend values of `features.py` divided by 100,
+and palm facing. They are computed with the same functions as the live
+pipeline, so training and live features cannot drift apart. `windows()`
+cuts causal windows of consecutive frames (past and present only, never
+across a frame where the hand was lost) for the sequence model. Sessions of
+protocol versions 1-2 and aborted sessions are skipped.
+
+`evaluation.py` gives the same metrics for every model (anything with
+`scores(session) -> (M, 5)` in [0, 1]):
+- frame metrics on trusted frames of unflipped hands: precision, recall, F1
+  and confusion counts per finger, threshold 0.5;
+- event metrics: the scores of the whole session go through the live
+  `HandController` (hysteresis, release when the hand is lost, hold when
+  edge-on). A press event that overlaps no asked-for stretch of that finger
+  is a false press (reported per minute, overall and in rest frames); an
+  asked-for stretch without a press is a missed press; the press delay is
+  measured from the moment the bar asked for the press, so it includes the
+  participant's own timing and is meant for comparing models, not as the
+  system latency.
+
+`scripts/evaluate.py` prints the tables and saves a JSON per run in
+`paths.results_dir`.
+
 ## 7. Measurement
 
 In-process latency (`run.py --log-latency`, one CSV row per frame): stamps
@@ -406,7 +435,9 @@ Tests do not need a camera or a virtual pad: `LatestSlot`, latency
 statistics, the 60 Hz output agent with a recording output, hand side
 labelling, the per-frame log, the recording protocol, the session writer
 (file alignment, hand crops at the frame edge) and the session check
-(frame count mismatch, labels changed against the seed, unsafe zips).
+(frame count mismatch, labels changed against the seed, unsafe zips), the
+dataset loader (mirroring, causal windows) and the event metrics (true,
+false and missed presses, delay).
 
 ## 9. External resources
 

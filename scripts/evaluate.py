@@ -1,0 +1,93 @@
+"""Evaluate a finger model on recorded sessions (metrics: gamepad/evaluation.py).
+
+Prints per-finger frame metrics, the gaming metrics (false presses per
+minute, missed presses, press delay), where the false presses happened and
+one line per session; saves everything to <results_dir>/<model>_<time>.json
+so the comparison table can be built from the files later.
+
+Run:  uv run python scripts/evaluate.py [--model rule] [--sessions P01/S03_normal ...]
+      [--min-protocol 3] [--config config.yaml]
+"""
+
+import argparse
+import json
+import math
+from datetime import datetime
+from pathlib import Path
+
+from gamepad.config import DEFAULT_CONFIG, load_config, resolve_path
+from gamepad.dataset import load_all
+from gamepad.evaluation import RulePredictor, evaluate
+
+MODELS = {"rule": RulePredictor}
+
+
+def fmt(x: float, pct: bool = False) -> str:
+    if x is None or (isinstance(x, float) and math.isnan(x)):
+        return "-"
+    return f"{x:.0%}" if pct else f"{x:.2f}"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--model", choices=sorted(MODELS), default="rule")
+    parser.add_argument("--sessions", nargs="*", help="only these, e.g. P01/S03_normal")
+    parser.add_argument("--min-protocol", type=int, default=3)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    args = parser.parse_args()
+    cfg = load_config(args.config)
+
+    sessions = load_all(resolve_path(cfg["paths"]["recordings_dir"]), args.min_protocol)
+    if args.sessions:
+        sessions = [s for s in sessions if s.group in args.sessions]
+    if not sessions:
+        raise SystemExit("No sessions to evaluate.")
+    print(f"Model {args.model} on {len(sessions)} session(s): "
+          + ", ".join(s.group for s in sessions))
+
+    result = evaluate(MODELS[args.model](), sessions, cfg)
+
+    print("\nPer finger (trusted frames, hand not flipped; both hands together)")
+    print(f"{'finger':<8}{'precision':>10}{'recall':>8}{'F1':>7}{'TP':>8}{'FP':>7}{'FN':>7}{'TN':>8}")
+    for finger, c in result.frame.items():
+        print(f"{finger:<8}{fmt(c.precision, True):>10}{fmt(c.recall, True):>8}{fmt(c.f1):>7}"
+              f"{c.tp:>8}{c.fp:>7}{c.fn:>7}{c.tn:>8}")
+
+    summary = result.summary()
+    ev = result.events
+    print("\nAs in the game (hysteresis of the live controller)")
+    print(f"  press events          {ev.presses}  (asked for: {ev.asked})")
+    print(f"  false presses         {ev.false_presses}  = {fmt(ev.false_per_min)} per minute")
+    print(f"  false presses at rest {ev.false_at_rest}  = {fmt(ev.false_per_min_rest)} per minute of rest")
+    print(f"  missed presses        {ev.missed}  = {fmt(ev.miss_rate, True)} of asked")
+    print(f"  press delay           median {fmt(summary['delay_ms_median'])} ms, "
+          f"90 % within {fmt(summary['delay_ms_p90'])} ms")
+    if ev.false_by_kind:
+        print("  false presses started during: "
+              + ", ".join(f"{k} {v}" for k, v in sorted(ev.false_by_kind.items(), key=lambda kv: -kv[1])))
+
+    print("\nPer session")
+    print(f"{'session':<20}{'macro F1':>9}{'false/min':>10}{'rest/min':>9}{'missed':>8}")
+    for group, (counts, e) in result.per_session.items():
+        f1 = sum(c.f1 for c in counts.values() if not math.isnan(c.f1)) / max(
+            1, sum(not math.isnan(c.f1) for c in counts.values()))
+        print(f"{group:<20}{fmt(f1):>9}{fmt(e.false_per_min):>10}{fmt(e.false_per_min_rest):>9}"
+              f"{fmt(e.miss_rate, True):>8}")
+
+    out_dir = resolve_path(cfg["paths"]["results_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{args.model}_{datetime.now():%Y%m%d_%H%M%S}.json"
+    payload = {
+        "model": args.model,
+        "sessions": [s.group for s in sessions],
+        "summary": summary,
+        "per_finger": {k: vars(c) | {"precision": c.precision, "recall": c.recall, "f1": c.f1}
+                       for k, c in result.frame.items()},
+        "events": {k: v for k, v in vars(ev).items() if k != "delays_ms"},
+    }
+    path.write_text(json.dumps(payload, indent=2, default=float), encoding="utf-8")
+    print(f"\nSaved {path}")
+
+
+if __name__ == "__main__":
+    main()

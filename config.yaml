@@ -9,6 +9,8 @@ paths:
   latency_dir: data/latency
   # Dataset sessions of scripts/record_dataset.py: <recordings_dir>/<participant>/<session>/.
   recordings_dir: data/recordings
+  # Results of scripts/evaluate.py (one JSON per run).
+  results_dir: data/results
 
 camera:
   index: 0
