@@ -52,3 +52,13 @@ def test_windows_are_causal_and_never_cross_a_lost_hand(tmp_path):
     assert list(s.frame[last]) == list(range(4, 10)) + list(range(16, 30))
     assert w.shape == (20, 5, len(FEATURE_NAMES))
     assert np.array_equal(w[0, -1], s.X[last[0]])  # newest frame is the last one
+
+
+def test_chunk_split_alternates_and_restarts_frames(tmp_path):
+    from gamepad.dataset import chunk_split
+    s = load_session(make_session(tmp_path, n=30, lost_r=()))
+    train, test = chunk_split([s], chunk_s=10 / 30)  # chunks of 10 frames
+    assert [p.session for p in train] == ["S01_normal#0", "S01_normal#2"]
+    assert [p.session for p in test] == ["S01_normal#1"]
+    assert test[0].frame.min() == 0 and test[0].n_frames == 10
+    assert len(test[0].X) == 20  # 10 frames x 2 hands

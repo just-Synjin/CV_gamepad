@@ -91,8 +91,12 @@ Python 3.12, dependencies managed with [uv](https://docs.astral.sh/uv/)
 (`pyproject.toml`, `uv.lock`).
 
 ```
-uv sync
+uv sync                  # the program
+uv sync --group train    # also TensorFlow/Keras, only to train models (~1.4 GB)
 ```
+
+Training needs the `train` group; using a trained model does not (the
+forward pass is numpy). A plain `uv sync` removes the group again.
 
 Download the MediaPipe hand model to the path given in `config.yaml`
 (`paths.hand_model`, default `models/hand_landmarker.task`) with
@@ -122,6 +126,7 @@ git. Paths in the config may be absolute to point to a shared partition.
 | `uv run python scripts/download_model.py` | fetch the MediaPipe hand model |
 | `uv run python scripts/check_recordings.py [--csv FILE]` | unpack participants' zips and check every session (section 6.10) |
 | `uv run python scripts/evaluate.py --model rule` | metrics of a finger model on the recorded sessions (section 6.11) |
+| `uv run python scripts/train_mlp.py [--test-sessions ...]` | train the MLP and compare it with the rule (section 6.12) |
 | `uv run python scripts/rules_demo.py` | single-loop baseline with the same view |
 | `uv run python scripts/fake_input_demo.py --output auto` | keyboard instead of hands, tests the output layer |
 | `uv run python scripts/read_gamepad.py` | shows what the OS sees from gamepads |
@@ -401,6 +406,39 @@ protocol versions 1-2 and aborted sessions are skipped.
 
 `scripts/evaluate.py` prints the tables and saves a JSON per run in
 `paths.results_dir`.
+
+### 6.12 MLP: `models/mlp.py`, `scripts/train_mlp.py`
+
+Dense 69 -> 64 -> 32 -> 5 (ReLU, dropout 0.2 during training, five
+sigmoids with binary cross-entropy: multi-label, several fingers may be
+bent at once). Inputs are standardised with the training mean and standard
+deviation, which are saved with the weights. Training rows are trusted
+frames, flipped hands included with relaxed fingers. A fifth of the training
+chunks is validation for early stopping (patience 10); the seed is fixed.
+
+Split: with `--test-sessions` those sessions are the test set; otherwise,
+while there are too few sessions, a development split of 30 s chunks inside
+each session (even chunks train, odd test; `dataset.chunk_split`), reported
+as such. Whole chunks rather than random frames, because neighbouring
+frames are near copies and a random split leaks them into training.
+
+Keras is used only for training. `save_mlp` stores the weights in an
+`.npz` (`models/mlp.npz`, not in git) and `MLPModel` runs the forward pass
+in numpy; the training script checks that both give the same output. The
+script evaluates the rule and the MLP on the same test data and saves the
+comparison to `paths.results_dir`.
+
+### 6.13 Workflow: from participants' zips to a trained model
+
+1. Put the zips into `paths.recordings_dir` (`data/recordings/`).
+2. `uv run python scripts/check_recordings.py`: unpacks new zips, one line
+   per session; look at BAD and WARN lines before training.
+3. `uv run python scripts/evaluate.py --model rule`: rule baseline on all
+   sessions (no training involved, so every session is fair test data).
+4. `uv sync --group train` once, then
+   `uv run python scripts/train_mlp.py --test-participants P03`: trains on
+   everybody else and tests on that person. Repeat with other people in the
+   test set to see how much the numbers vary.
 
 ## 7. Measurement
 

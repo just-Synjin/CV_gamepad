@@ -5,8 +5,8 @@ minute, missed presses, press delay), where the false presses happened and
 one line per session; saves everything to <results_dir>/<model>_<time>.json
 so the comparison table can be built from the files later.
 
-Run:  uv run python scripts/evaluate.py [--model rule] [--sessions P01/S03_normal ...]
-      [--min-protocol 3] [--config config.yaml]
+Run:  uv run python scripts/evaluate.py [--model rule|mlp] [--sessions P01/S03_normal ...]
+      [--weights models/mlp.npz] [--min-protocol 3] [--config config.yaml]
 """
 
 import argparse
@@ -18,8 +18,9 @@ from pathlib import Path
 from gamepad.config import DEFAULT_CONFIG, load_config, resolve_path
 from gamepad.dataset import load_all
 from gamepad.evaluation import RulePredictor, evaluate
+from gamepad.models.mlp import MLPModel
 
-MODELS = {"rule": RulePredictor}
+MODELS = {"rule": lambda weights: RulePredictor(), "mlp": lambda weights: MLPModel(weights)}
 
 
 def fmt(x: float, pct: bool = False) -> str:
@@ -31,6 +32,8 @@ def fmt(x: float, pct: bool = False) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", choices=sorted(MODELS), default="rule")
+    parser.add_argument("--weights", type=Path, default=Path("models/mlp.npz"),
+                        help="trained weights for learned models")
     parser.add_argument("--sessions", nargs="*", help="only these, e.g. P01/S03_normal")
     parser.add_argument("--min-protocol", type=int, default=3)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -45,7 +48,16 @@ def main() -> None:
     print(f"Model {args.model} on {len(sessions)} session(s): "
           + ", ".join(s.group for s in sessions))
 
-    result = evaluate(MODELS[args.model](), sessions, cfg)
+    model = MODELS[args.model](resolve_path(args.weights))
+    split = getattr(model, "info", {}).get("split", {})
+    if split.get("kind") == "chunks_30s":
+        print("WARNING: this model was trained on 30 s chunks of these sessions; whole-session "
+              "numbers include its training data. Use train_mlp.py's own comparison instead.")
+    elif split.get("kind") == "sessions":
+        seen = sorted(set(s.group for s in sessions) - set(split["test"]))
+        if seen:
+            print(f"WARNING: the model was trained on {', '.join(seen)}; those numbers are not a test.")
+    result = evaluate(model, sessions, cfg)
 
     print("\nPer finger (trusted frames, hand not flipped; both hands together)")
     print(f"{'finger':<8}{'precision':>10}{'recall':>8}{'F1':>7}{'TP':>8}{'FP':>7}{'FN':>7}{'TN':>8}")

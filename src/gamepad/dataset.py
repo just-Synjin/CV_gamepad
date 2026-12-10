@@ -163,3 +163,39 @@ def windows(s: SessionData, side: str, length: int) -> tuple[np.ndarray, np.ndar
     ends = np.array(ends)
     idx = rows[ends[:, None] - np.arange(length - 1, -1, -1)[None, :]]
     return s.X[idx], rows[ends]
+
+
+def sub_session(s: SessionData, frame_lo: int, frame_hi: int, tag: str = "") -> SessionData:
+    """Frames [frame_lo, frame_hi) of a session as a session of its own
+    (frame numbers start again at 0), for splits inside one recording."""
+    keep = (s.frame >= frame_lo) & (s.frame < frame_hi)
+    return SessionData(
+        folder=s.folder, participant=s.participant, session=s.session + tag,
+        condition=s.condition, protocol_version=s.protocol_version,
+        X=s.X[keep], y=s.y[keep], flip=s.flip[keep], side=s.side[keep],
+        frame=s.frame[keep] - frame_lo, t=s.t[keep], phase=s.phase[keep], kind=s.kind[keep],
+        move=s.move[keep], n_frames=frame_hi - frame_lo)
+
+
+def chunk_split(sessions: list[SessionData], chunk_s: float = 30.0
+                ) -> tuple[list[SessionData], list[SessionData]]:
+    """Development split while there are too few sessions for an honest one:
+    every session is cut into chunks of `chunk_s` seconds, even chunks go to
+    training and odd ones to testing.
+
+    Whole chunks, not random frames: neighbouring frames are almost the same
+    picture, so a random frame split would put near copies of the test
+    frames into training and inflate the scores (data leakage). With chunks
+    only the few frames at the chunk borders are neighbours. Each chunk is
+    still a mix of poses, so train and test see the same kinds of poses.
+    The real split is by session or, with several people, by person."""
+    train, test = [], []
+    for s in sessions:
+        fps = (len(np.unique(s.frame)) - 1) / max(s.t.max() - s.t.min(), 1e-9)
+        step = max(int(round(chunk_s * fps)), 1)
+        n = s.n_frames or int(s.frame.max()) + 1
+        for k, lo in enumerate(range(0, n, step)):
+            part = sub_session(s, lo, min(lo + step, n), tag=f"#{k}")
+            if len(part.X):
+                (train if k % 2 == 0 else test).append(part)
+    return train, test

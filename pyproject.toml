@@ -16,6 +16,9 @@ dev = [
     "pygame-ce>=2.5.8",
     "pytest>=9.2.0",
 ]
+train = [
+    "tensorflow-cpu>=2.21",
+]
 
 [build-system]
 requires = ["uv_build>=0.10,<0.11"]
