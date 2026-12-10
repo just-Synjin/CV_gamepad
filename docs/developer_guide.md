@@ -126,7 +126,7 @@ git. Paths in the config may be absolute to point to a shared partition.
 | `uv run python scripts/download_model.py` | fetch the MediaPipe hand model |
 | `uv run python scripts/check_recordings.py [--csv FILE]` | unpack participants' zips and check every session (section 6.10) |
 | `uv run python scripts/evaluate.py --model rule` | metrics of a finger model on the recorded sessions (section 6.11) |
-| `uv run python scripts/train_mlp.py [--test-sessions ...]` | train the MLP and compare it with the rule (section 6.12) |
+| `uv run python scripts/train.py [--test-participants P03]` | train the MLP and the 1D-CNN and compare them with the rule (section 6.12) |
 | `uv run python scripts/rules_demo.py` | single-loop baseline with the same view |
 | `uv run python scripts/fake_input_demo.py --output auto` | keyboard instead of hands, tests the output layer |
 | `uv run python scripts/read_gamepad.py` | shows what the OS sees from gamepads |
@@ -407,26 +407,43 @@ protocol versions 1-2 and aborted sessions are skipped.
 `scripts/evaluate.py` prints the tables and saves a JSON per run in
 `paths.results_dir`.
 
-### 6.12 MLP: `models/mlp.py`, `scripts/train_mlp.py`
+### 6.12 Learned models: `models/mlp.py`, `models/cnn1d.py`, `models/numpy_net.py`, `scripts/train.py`
 
-Dense 69 -> 64 -> 32 -> 5 (ReLU, dropout 0.2 during training, five
-sigmoids with binary cross-entropy: multi-label, several fingers may be
-bent at once). Inputs are standardised with the training mean and standard
-deviation, which are saved with the weights. Training rows are trusted
-frames, flipped hands included with relaxed fingers. A fifth of the training
-chunks is validation for early stopping (patience 10); the seed is fixed.
+- **MLP** (one frame): dense 69 -> 64 -> 32 -> 5, ReLU, dropout 0.2.
+- **1D-CNN** (time): a causal window of the last 15 frames (half a second)
+  of one hand, `dataset.padded_windows` (every frame gets a window; missing
+  history right after the hand appears repeats its oldest frame, as the
+  live buffer will). Conv1D 16 kernel 1 (a per-frame dense layer), two
+  Conv1D 16 kernel 5 ("valid": 15 -> 11 -> 7 positions), flatten, dropout
+  0.3, dense 5. Kept small (about 4 300 weights): a first version with
+  23 000 learned the few thousand windows of one session by heart and then
+  answered "never bent".
 
-Split: with `--test-sessions` those sessions are the test set; otherwise,
-while there are too few sessions, a development split of 30 s chunks inside
-each session (even chunks train, odd test; `dataset.chunk_split`), reported
-as such. Whole chunks rather than random frames, because neighbouring
-frames are near copies and a random split leaks them into training.
+Both end in five sigmoids (multi-label: several fingers can be bent at
+once) and are trained with a weighted binary cross-entropy: a bent finger
+is rare (1-3 % of the frames), so missing one costs 5 times more
+(`POS_WEIGHT`); without it the models learned to answer "never bent". Inputs
+are standardised with the training mean and standard deviation (saved with
+the weights). Training rows are trusted frames, flipped hands included with
+relaxed fingers. A fifth of the training chunks is validation for early
+stopping (patience 15); the seed is fixed.
 
-Keras is used only for training. `save_mlp` stores the weights in an
-`.npz` (`models/mlp.npz`, not in git) and `MLPModel` runs the forward pass
-in numpy; the training script checks that both give the same output. The
-script evaluates the rule and the MLP on the same test data and saves the
-comparison to `paths.results_dir`.
+Split: `--test-participants` (all sessions of these people are the test
+set), `--test-sessions`, or, while there are too few sessions, 30 s chunks
+inside each session (even train, odd test; `dataset.chunk_split`), reported
+as a development split. Whole chunks rather than random frames, because
+neighbouring frames are near copies and a random split leaks them into
+training. Settings should be chosen on validation data, never on the test
+set.
+
+Keras (uv group `train`) is used only for training. `export_layers` turns
+the Keras layers into a small description plus weights, `save_net` writes
+them to `models/<model>.npz` (not in git) and `NumpyNet` runs dense, conv1d
+and flatten layers in numpy; the training script checks that numpy and
+Keras give the same output. Cost on the development machine: about 0.02 ms
+(MLP) and 0.06 ms (1D-CNN) per hand and frame. The script evaluates the
+rule and every trained model on the same test data and saves the table to
+`paths.results_dir`.
 
 ### 6.13 Workflow: from participants' zips to a trained model
 
@@ -436,8 +453,9 @@ comparison to `paths.results_dir`.
 3. `uv run python scripts/evaluate.py --model rule`: rule baseline on all
    sessions (no training involved, so every session is fair test data).
 4. `uv sync --group train` once, then
-   `uv run python scripts/train_mlp.py --test-participants P03`: trains on
-   everybody else and tests on that person. Repeat with other people in the
+   `uv run python scripts/train.py --test-participants P03`: trains the MLP
+   and the 1D-CNN on everybody else and tests them and the rule on that
+   person. Repeat with other people in the
    test set to see how much the numbers vary.
 
 ## 7. Measurement

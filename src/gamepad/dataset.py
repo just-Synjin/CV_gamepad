@@ -199,3 +199,28 @@ def chunk_split(sessions: list[SessionData], chunk_s: float = 30.0
             if len(part.X):
                 (train if k % 2 == 0 else test).append(part)
     return train, test
+
+
+def padded_windows(s: SessionData, length: int) -> np.ndarray:
+    """A causal window for *every* row: (M, length, F), oldest frame first,
+    the row's own frame last.
+
+    Unlike windows(), rows with too little history are kept: the missing
+    past is filled by repeating the oldest frame of the hand's current run
+    (since it was last lost). A model must answer on every frame, also just
+    after the hand appeared, and the live program fills its buffer the same
+    way, so training and live see the same kind of windows."""
+    idx = np.zeros((len(s.X), length), np.int64)
+    for side in SIDES:
+        rows = np.flatnonzero(s.side == side)
+        if len(rows) == 0:
+            continue
+        frames = s.frame[rows]
+        # Position where the current run of consecutive frames started.
+        breaks = np.r_[True, np.diff(frames) != 1]
+        run_start = np.maximum.accumulate(np.where(breaks, np.arange(len(rows)), 0))
+        pos = np.arange(len(rows))
+        back = np.arange(length - 1, -1, -1)  # oldest first
+        src = np.maximum(pos[:, None] - back[None, :], run_start[:, None])
+        idx[rows] = rows[src]
+    return s.X[idx]

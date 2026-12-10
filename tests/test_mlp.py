@@ -1,50 +1,72 @@
+"""numpy forward pass of the trained networks (models/numpy_net.py)."""
+
+import json
+
 import numpy as np
 import pytest
 
 from gamepad.dataset import FEATURE_NAMES
-from gamepad.models.mlp import MLPModel, save_mlp
+from gamepad.models.cnn1d import CNN1DModel
+from gamepad.models.mlp import MLPModel
+from gamepad.models.numpy_net import NumpyNet, conv1d, save_net
+
+N = len(FEATURE_NAMES)
 
 
-def test_numpy_forward_pass_by_hand(tmp_path):
-    n = len(FEATURE_NAMES)
-    W0 = np.zeros((n, 2))
+def test_dense_forward_pass_by_hand(tmp_path):
+    W0 = np.zeros((N, 2))
     W0[0, 0], W0[1, 1] = 1.0, -1.0           # hidden = relu(x0), relu(-x1)
     W1 = np.zeros((2, 5))
     W1[0, :] = 1.0                           # every output = sigmoid(hidden0)
     path = tmp_path / "m.npz"
-    save_mlp(path, [W0, np.zeros(2), W1, np.zeros(5)], ["relu", "sigmoid"],
-             mean=np.zeros(n), std=np.ones(n), info={"seed": 0})
-    model = MLPModel(path)
-    X = np.zeros((2, n), np.float32)
+    save_net(path, [({"type": "dense", "activation": "relu"}, [W0, np.zeros(2)]),
+                    ({"type": "dense", "activation": "sigmoid"}, [W1, np.zeros(5)])],
+             np.zeros(N), np.ones(N), {"seed": 0})
+    X = np.zeros((2, N), np.float32)
     X[0, 0] = 2.0
     X[1, 0] = -3.0                           # relu cuts it to 0 -> sigmoid(0) = 0.5
-    out = model.predict_batch(X)
-    assert out.shape == (2, 5)
+    out = MLPModel(path).predict_batch(X)
     assert np.allclose(out[0], 1 / (1 + np.exp(-2.0))) and np.allclose(out[1], 0.5)
-    assert model.info["seed"] == 0
+
+
+def test_conv1d_by_hand():
+    x = np.arange(6, dtype=float).reshape(1, 6, 1)   # frames 0..5, one channel
+    W = np.array([[[1.0]], [[-1.0]]])                # kernel 2: x[t] - x[t+1]
+    assert np.allclose(conv1d(x, W, np.zeros(1))[0, :, 0], [-1] * 5)
+    assert np.allclose(conv1d(x, W, np.zeros(1), dilation=2)[0, :, 0], [-2] * 4)
 
 
 def test_features_must_match(tmp_path):
-    n = len(FEATURE_NAMES)
     path = tmp_path / "m.npz"
-    save_mlp(path, [np.zeros((n, 5)), np.zeros(5)], ["sigmoid"], np.zeros(n), np.ones(n), {})
+    save_net(path, [({"type": "dense", "activation": "sigmoid"}, [np.zeros((N, 5)), np.zeros(5)])],
+             np.zeros(N), np.ones(N), {})
     data = dict(np.load(path))
-    import json
     info = json.loads(str(data["info"]))
     info["features"] = info["features"][:-1]  # pretend: trained on older features
     data["info"] = np.array(json.dumps(info))
     np.savez(path, **data)
     with pytest.raises(ValueError):
-        MLPModel(path)
+        NumpyNet(path)
 
 
 def test_same_as_keras(tmp_path):
     keras = pytest.importorskip("keras")  # only with the training group installed
-    n = len(FEATURE_NAMES)
-    keras.utils.set_random_seed(1)
-    model = keras.Sequential([keras.Input((n,)), keras.layers.Dense(8, activation="relu"),
-                              keras.layers.Dropout(0.2), keras.layers.Dense(5, activation="sigmoid")])
-    path = tmp_path / "m.npz"
-    save_mlp(path, model.get_weights(), ["relu", "sigmoid"], np.zeros(n), np.ones(n), {})
-    X = np.random.default_rng(0).normal(size=(20, n)).astype(np.float32)
-    assert np.allclose(model.predict(X, verbose=0), MLPModel(path).predict_batch(X), atol=1e-5)
+    import importlib.util
+    import sys
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "train", Path(__file__).parents[1] / "scripts" / "train.py")
+    train = importlib.util.module_from_spec(spec)
+    sys.modules["train"] = train
+    spec.loader.exec_module(train)
+
+    rng = np.random.default_rng(0)
+    for name, build, cls, shape in (("mlp", train.build_mlp, MLPModel, (20, N)),
+                                    ("cnn1d", train.build_cnn1d, CNN1DModel, (20, train.WINDOW, N))):
+        keras.utils.set_random_seed(1)
+        model = build(keras, N)
+        path = tmp_path / f"{name}.npz"
+        info = {"window": train.WINDOW} if name == "cnn1d" else {}
+        save_net(path, train.export_layers(model), np.zeros(N), np.ones(N), info)
+        X = rng.normal(size=shape).astype(np.float32)
+        assert np.allclose(model.predict(X, verbose=0), cls(path).predict_batch(X), atol=1e-5), name

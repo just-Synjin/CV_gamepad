@@ -215,10 +215,10 @@ class Result:
     per_session: dict[str, tuple[dict[str, Counts], Events]]
 
     def summary(self) -> dict[str, float]:
-        f1s = [c.f1 for c in self.frame.values()]
+        f1s = [c.f1 for c in self.frame.values() if not np.isnan(c.f1)]
         delays = self.events.delays_ms
         return {
-            "macro_f1": float(np.nanmean(f1s)),
+            "macro_f1": float(np.mean(f1s)) if f1s else float("nan"),
             "false_per_min": self.events.false_per_min,
             "false_per_min_rest": self.events.false_per_min_rest,
             "miss_rate": self.events.miss_rate,

@@ -62,3 +62,21 @@ def test_chunk_split_alternates_and_restarts_frames(tmp_path):
     assert [p.session for p in test] == ["S01_normal#1"]
     assert test[0].frame.min() == 0 and test[0].n_frames == 10
     assert len(test[0].X) == 20  # 10 frames x 2 hands
+
+
+def test_padded_windows_cover_every_row_and_repeat_the_oldest(tmp_path):
+    from gamepad.dataset import padded_windows
+    s = load_session(make_session(tmp_path))  # right hand lost in frames 10 and 11
+    w = padded_windows(s, length=5)
+    assert w.shape == (len(s.X), 5, len(FEATURE_NAMES))
+    assert np.array_equal(w[:, -1], s.X)  # the row itself is the newest frame
+    right = np.flatnonzero(s.side == "R")
+    first_after_gap = right[s.frame[right] == 12][0]
+    # history before frame 12 is gone (hand lost): padded with frame 12 itself
+    assert all(np.array_equal(w[first_after_gap, k], s.X[first_after_gap]) for k in range(5))
+    row_14 = right[s.frame[right] == 14][0]
+    frame_12 = right[s.frame[right] == 12][0]
+    assert np.array_equal(w[row_14, 0], s.X[frame_12])  # 14 sees 12,12,12,13,14
+    # matches the strict windows where those exist
+    full, last = windows(s, "R", length=5)
+    assert np.array_equal(w[last], full)
