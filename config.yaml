@@ -11,6 +11,8 @@ paths:
   recordings_dir: data/recordings
   # Results of scripts/evaluate.py (one JSON per run).
   results_dir: data/results
+  # Trained finger models of scripts/train.py (<models_dir>/mlp.npz, ...).
+  models_dir: models
 
 # Language of the recording and calibration windows: ru or en.
 ui:
@@ -36,6 +38,13 @@ controls:
     R: {index: A, middle: B, ring: X, pinky: Y, thumb: RB}
   # Turning the back of the hand to the camera.
   palm_flip: {L: LT, R: RT}
+
+# Which finger model the live program uses (scripts/run.py --model overrides):
+#   rule: bend angles against the user's calibration
+#   mlp:  network trained on recorded sessions (scripts/train.py --final),
+#         needs <models_dir>/mlp.npz, no finger calibration
+recognition:
+  model: mlp
 
 # Rule baseline. A finger's score is how far it moved from the calibrated
 # relaxed angle (0.0) to the calibrated bent angle (1.0).

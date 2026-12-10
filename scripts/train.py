@@ -13,6 +13,9 @@ Split (what the models may learn from and what they are tested on):
 - neither, while there are few sessions: every session is cut into 30 s
   chunks, even chunks train, odd chunks test (dataset.chunk_split).
   Optimistic, for development only, and reported as such.
+- --final: the model for the live program, trained on every session of
+  every person, with no test set. Its quality is what the honest splits
+  above measured; more people in training can only help it.
 A fifth of the training chunks is *validation*: training watches the error
 there and stops when it no longer improves (early stopping), so the network
 does not learn the training frames by heart (overfitting). The test data is
@@ -25,7 +28,7 @@ Saves models/<model>.npz (run in numpy, see models/numpy_net.py) and the
 comparison table to <results_dir>/train_<time>.json.
 
 Run:  uv run python scripts/train.py [--model mlp cnn1d]
-      [--test-participants P03 ... | --test-sessions P01/S04_lowlight ...]
+      [--test-participants P03 ... | --test-sessions P01/S04_lowlight ... | --final]
       [--epochs 300] [--seed 0] [--config config.yaml]
 """
 
@@ -125,6 +128,9 @@ def export_layers(model) -> list[tuple[dict, list]]:
 
 
 def split_data(sessions, args):
+    if args.final:
+        a, b = chunk_split(sessions)  # chunks only to take validation from, all of them train
+        return a + b, [], {"kind": "final", "sessions": [s.group for s in sessions]}
     if args.test_participants:
         args.test_sessions = [s.group for s in sessions if s.participant in args.test_participants]
         if not args.test_sessions:
@@ -163,7 +169,7 @@ def train_one(keras, name, fit, val, args, split):
     print(f"{name}: {len(X_fit)} training rows, stopped after {len(hist['loss'])} epochs, "
           f"best {best + 1}: train loss {hist['loss'][best]:.4f}, validation {hist['val_loss'][best]:.4f}")
 
-    out = resolve_path(Path(f"models/{name}.npz"))
+    out = resolve_path(args.models_dir) / f"{name}.npz"
     info = {"split": split, "seed": args.seed, "epochs": len(hist["loss"]), "pos_weight": POS_WEIGHT,
             "trained": f"{datetime.now():%Y-%m-%d %H:%M}", "params": model.count_params()}
     if name == "cnn1d":
@@ -186,11 +192,16 @@ def main() -> None:
     parser.add_argument("--test-sessions", nargs="*", default=None)
     parser.add_argument("--test-participants", nargs="*", default=None,
                         help="all sessions of these people are the test set, e.g. P03")
+    parser.add_argument("--final", action="store_true",
+                        help="train on every session, no test set: the model for the live program")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args()
     cfg = load_config(args.config)
+    args.models_dir = cfg["paths"]["models_dir"]
+    if args.final and (args.test_participants or args.test_sessions):
+        raise SystemExit("--final trains on everything: do not name test data.")
 
     import keras  # imported here: the rest of the project does not need it
 
@@ -199,6 +210,9 @@ def main() -> None:
     val = train_parts[::VAL_EVERY]
     fit = [p for i, p in enumerate(train_parts) if i % VAL_EVERY]
     trained = [train_one(keras, name, fit, val, args, split) for name in args.model]
+    if not test:  # --final: nothing to test on
+        print(f"Final models trained on {len(sessions)} sessions: {', '.join(split['sessions'])}")
+        return
 
     print("\nTest data: " + ("sessions " + ", ".join(split["test"]) if split["kind"] == "sessions"
                              else f"{len(test)} chunks of 30 s"))

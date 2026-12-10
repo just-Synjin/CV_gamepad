@@ -70,3 +70,23 @@ def test_same_as_keras(tmp_path):
         save_net(path, train.export_layers(model), np.zeros(N), np.ones(N), info)
         X = rng.normal(size=shape).astype(np.float32)
         assert np.allclose(model.predict(X, verbose=0), cls(path).predict_batch(X), atol=1e-5), name
+
+
+def test_live_predict_matches_training_rows(tmp_path):
+    """The live call (HandFeatures + world landmarks) must give the network
+    the same numbers as the training rows (dataset.hand_vector)."""
+    from gamepad.dataset import FINGERS, hand_vector
+    from gamepad.features import compute_features
+
+    rng = np.random.default_rng(3)
+    path = tmp_path / "m.npz"
+    save_net(path, [({"type": "dense", "activation": "relu"}, [rng.normal(size=(N, 8)), np.zeros(8)]),
+                    ({"type": "dense", "activation": "sigmoid"}, [rng.normal(size=(8, 5)), np.zeros(5)])],
+             rng.normal(size=N), np.ones(N) * 2.0, {})
+    model = MLPModel(path)
+    for side in ("L", "R"):
+        world = rng.normal(size=(21, 3)) * 0.02
+        image = np.abs(rng.normal(size=(21, 2))) * 0.3 + 0.3
+        live = model.predict(compute_features(image, world, side, True, (640, 480)), world)
+        offline = model.predict_batch(hand_vector(image, world, side, True, (640, 480))[None])[0]
+        assert np.allclose([live[f] for f in FINGERS], offline)

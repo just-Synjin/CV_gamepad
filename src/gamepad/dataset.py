@@ -31,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from gamepad.features import Finger, compute_features
+from gamepad.features import Finger, HandFeatures, compute_features
 from gamepad.recording.protocol import SIDES
 
 FINGERS = list(Finger)  # thumb, index, middle, ring, pinky: column order of y
@@ -50,12 +50,18 @@ def shape_features(world: np.ndarray, side: str) -> np.ndarray:
     return rel.reshape(-1)
 
 
+def model_vector(feat: HandFeatures, world: np.ndarray) -> np.ndarray:
+    """All model features of one hand in one frame (len(FEATURE_NAMES) numbers),
+    from its HandFeatures and world landmarks. Used for training and live
+    (models/mlp.py), so both see exactly the same numbers."""
+    bends = [feat.bend[f] / 100.0 for f in FINGERS]
+    return np.concatenate([shape_features(world, feat.side), bends, [feat.palm_facing]])
+
+
 def hand_vector(image: np.ndarray, world: np.ndarray, side: str, mirrored: bool,
                 size: tuple[int, int]) -> np.ndarray:
-    """All model features of one hand in one frame (len(FEATURE_NAMES) numbers)."""
-    feat = compute_features(image, world, side, mirrored, size)
-    bends = [feat.bend[f] / 100.0 for f in FINGERS]
-    return np.concatenate([shape_features(world, side), bends, [feat.palm_facing]])
+    """model_vector() straight from the landmarks of a recording."""
+    return model_vector(compute_features(image, world, side, mirrored, size), world)
 
 
 @dataclass

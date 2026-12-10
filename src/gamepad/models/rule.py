@@ -5,18 +5,23 @@ Every recognition model returns the same thing: a score in [0, 1] per finger,
 a probability in the same place, so the control stage does not change.
 """
 
+import numpy as np
+
 from gamepad.calibration import Calibration
 from gamepad.features import Finger, HandFeatures
 
 
 class RuleModel:
+    name = "rule"
+
     def __init__(self, calibration: Calibration) -> None:
         self.calibration = calibration
 
-    def predict(self, feat: HandFeatures) -> dict[Finger, float]:
+    def predict(self, feat: HandFeatures, world: np.ndarray | None = None) -> dict[Finger, float]:
         """Score per finger: 0 = relaxed as in calibration, 1 = bent as in
         calibration, clipped to [0, 1]. Empty dict if this hand was not
-        calibrated (the controller then treats it as no input)."""
+        calibrated (the controller then treats it as no input). `world`
+        (3D landmarks) is not needed here; learned models use it."""
         hand = self.calibration.hands.get(feat.side)
         if hand is None:
             return {}

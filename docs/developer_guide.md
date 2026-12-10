@@ -82,8 +82,9 @@ threads in one process are enough. The gains are a fixed output rate
 independent of the camera, a debug window that cannot slow down the control,
 and per-stage latency measurement.
 
-`scripts/rules_demo.py` keeps the original single-loop version as a
-baseline for latency comparison.
+An earlier single-loop version (`scripts/rules_demo.py`, removed after the
+pipeline replaced it; still in the git history) served as the latency
+baseline.
 
 ## 3. Installation
 
@@ -119,7 +120,8 @@ git. Paths in the config may be absolute to point to a shared partition.
 | Command | Purpose |
 |---|---|
 | `uv run python scripts/calibrate.py --user NAME` | per-user calibration (section 6.3) |
-| `uv run python scripts/run.py --user NAME --output auto` | main program, threaded pipeline |
+| `uv run python scripts/run.py --output auto` | main program, threaded pipeline, MLP finger model |
+| `uv run python scripts/run.py --model rule --user NAME --output auto` | the same with the rule baseline (needs calibration) |
 | `uv run python scripts/run.py ... --log-latency` | also save per-frame stage times to CSV |
 | `uv run python scripts/run.py ... --log-frames` | also save per-frame finger angles, scores and buttons to CSV (`run_..._frames.csv`) |
 | `uv run python scripts/record_dataset.py --participant P03 --condition normal` | record one labelled dataset session (section 6.10) |
@@ -127,11 +129,8 @@ git. Paths in the config may be absolute to point to a shared partition.
 | `uv run python scripts/check_recordings.py [--csv FILE]` | unpack participants' zips and check every session (section 6.10) |
 | `uv run python scripts/evaluate.py --model rule` | metrics of a finger model on the recorded sessions (section 6.11) |
 | `uv run python scripts/train.py [--test-participants P03]` | train the MLP and the 1D-CNN and compare them with the rule (section 6.12) |
-| `uv run python scripts/rules_demo.py` | single-loop baseline with the same view |
-| `uv run python scripts/fake_input_demo.py --output auto` | keyboard instead of hands, tests the output layer |
-| `uv run python scripts/read_gamepad.py` | shows what the OS sees from gamepads |
-| `uv run python scripts/hand_tracking_demo.py` | MediaPipe landmarks only |
-| `uv run python scripts/features_demo.py` | live values of the hand features |
+| `uv run python scripts/train.py --model mlp --final` | train the MLP of the live program on every session |
+| `uv run --group build python scripts/build_exe.py` | standalone program in `dist/GestureGamepad/` + zip for a release; build on Windows for the .exe (section 3) |
 
 `--output`: `none`, `console`, `evdev` (Linux), `vgamepad` (Windows), or
 `auto` (the virtual pad of the current OS).
@@ -277,8 +276,8 @@ class with `send(state)` (apply the whole state; called at 60 Hz) and
 | `ConsoleOutput` | any | prints the state when it changes |
 | `NullOutput` (`agents/output.py`) | any | sends nothing; for measuring the pipeline |
 
-`scripts/read_gamepad.py` shows what SDL (the layer used by Steam and most
-games) sees, to check an output end to end.
+To check an output end to end, run `run.py --output auto` and look at the
+pad in Steam's controller settings (or `joy.cpl` on Windows).
 
 D-pad: opposite directions may be held together (as sent on Windows). On
 Linux the D-pad of an Xbox 360 pad is a hat axis pair that cannot hold up

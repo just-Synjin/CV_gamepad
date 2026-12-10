@@ -34,7 +34,7 @@ def put_banner(frame, text: str, color=WHITE, y: int = 30) -> None:
     put_text(frame, text, (10, y), 0.7, color, 2)
 
 
-# --- Panels of the live rule view (rules_demo.py and run.py) ---------------
+# --- Panels of the live rule view (run.py) ---------------
 
 SIDE_W = 250  # width of each side bar of the canvas, pixels
 BAR_W = 100   # width of one finger bar

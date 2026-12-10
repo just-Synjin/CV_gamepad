@@ -4,6 +4,10 @@ Input: the 69 features of dataset.py. Output: one probability per finger
 (thumb..pinky) that it is bent; five independent sigmoids, not a softmax,
 because several fingers can be bent at the same time (multi-label).
 Trained in scripts/train.py, run in numpy (numpy_net.py).
+
+Unlike the rule model it needs no finger calibration: it learned what a bent
+finger looks like from the recorded people. The left hand is mirrored into a
+right one (dataset.shape_features), so one network serves both hands.
 """
 
 from __future__ import annotations
@@ -12,7 +16,8 @@ from pathlib import Path
 
 import numpy as np
 
-from gamepad.dataset import SessionData
+from gamepad.dataset import FINGERS, SessionData, model_vector
+from gamepad.features import Finger, HandFeatures
 from gamepad.models.numpy_net import NumpyNet
 
 
@@ -29,3 +34,8 @@ class MLPModel:
 
     def scores(self, s: SessionData) -> np.ndarray:
         return self.predict_batch(s.X)
+
+    def predict(self, feat: HandFeatures, world: np.ndarray) -> dict[Finger, float]:
+        """Live: one hand in one frame -> score per finger, like RuleModel.predict."""
+        row = self.predict_batch(model_vector(feat, world)[None, :])[0]
+        return {f: float(v) for f, v in zip(FINGERS, row)}
