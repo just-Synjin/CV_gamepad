@@ -120,6 +120,7 @@ git. Paths in the config may be absolute to point to a shared partition.
 | `uv run python scripts/run.py ... --log-frames` | also save per-frame finger angles, scores and buttons to CSV (`run_..._frames.csv`) |
 | `uv run python scripts/record_dataset.py --participant P03 --condition normal` | record one labelled dataset session (section 6.10) |
 | `uv run python scripts/download_model.py` | fetch the MediaPipe hand model |
+| `uv run python scripts/check_recordings.py [--csv FILE]` | unpack participants' zips and check every session (section 6.10) |
 | `uv run python scripts/rules_demo.py` | single-loop baseline with the same view |
 | `uv run python scripts/fake_input_demo.py --output auto` | keyboard instead of hands, tests the output layer |
 | `uv run python scripts/read_gamepad.py` | shows what the OS sees from gamepads |
@@ -327,8 +328,8 @@ pipeline has stopped.
 ### 6.10 Dataset recording: `recording/`, `scripts/record_dataset.py`
 
 Participants record at home (different cameras and rooms) following
-`docs/participants/instructions_ru.md`; consent text in
-`docs/participants/consent_ru.md`. Participants are pseudonyms `P01`, `P02`,
+`docs/participants/instructions_ru.md` (written informally, in the
+author's voice). Participants are pseudonyms `P01`, `P02`,
 ...; the mapping to real people is kept outside the repository.
 
 - `recording/protocol.py`: the session timeline (~5.8 min, protocol
@@ -357,6 +358,17 @@ Participants record at home (different cameras and rooms) following
 - The script refuses to start without a calibration for the participant
   (the rule baseline is evaluated on the same data) and packs each session
   into `<recordings_dir>/<participant>_<session>.zip` for sending.
+
+`scripts/check_recordings.py` (logic in `recording/check.py`) first unpacks
+participants' zips, accepting only the expected `P??/S??_*/file` layout
+(the zips come from other computers, so no absolute paths or `..`), then
+checks each session: integrity (all files agree on the frame count; labels
+match the timeline rebuilt from the seed), capture (FPS, longest pause,
+share of frames with each hand) and agreement with the rule baseline using
+the participant's calibration (asked-for bends seen as bent, fingers bent
+at rest, palm flips seen). Agreement is not accuracy, the rule model has
+its own errors, but a low value flags swapped hands, a participant lagging
+behind the bar or a shallow calibration. Nothing is deleted.
 
 Splits are by participant, never by frame or segment (section on data in
 `CLAUDE.md`).
@@ -392,8 +404,9 @@ uv run pytest
 
 Tests do not need a camera or a virtual pad: `LatestSlot`, latency
 statistics, the 60 Hz output agent with a recording output, hand side
-labelling, the per-frame log, the recording protocol and the session
-writer (file alignment, hand crops at the frame edge).
+labelling, the per-frame log, the recording protocol, the session writer
+(file alignment, hand crops at the frame edge) and the session check
+(frame count mismatch, labels changed against the seed, unsafe zips).
 
 ## 9. External resources
 
