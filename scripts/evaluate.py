@@ -41,16 +41,16 @@ def main() -> None:
     args = parser.parse_args()
     cfg = load_config(args.config)
 
-    sessions = load_all(resolve_path(cfg["paths"]["recordings_dir"]), args.min_protocol)
+    weights = args.weights or Path(cfg["paths"]["models_dir"]) / f"{args.model}.npz"
+    model = MODELS[args.model](resolve_path(weights))
+    features = getattr(model, "features", "palm")  # the rule model uses only the bends
+    sessions = load_all(resolve_path(cfg["paths"]["recordings_dir"]), args.min_protocol, features)
     if args.sessions:
         sessions = [s for s in sessions if s.group in args.sessions]
     if not sessions:
         raise SystemExit("No sessions to evaluate.")
-    print(f"Model {args.model} on {len(sessions)} session(s): "
+    print(f"Model {args.model} ({features} features) on {len(sessions)} session(s): "
           + ", ".join(s.group for s in sessions))
-
-    weights = args.weights or Path(cfg["paths"]["models_dir"]) / f"{args.model}.npz"
-    model = MODELS[args.model](resolve_path(weights))
     split = getattr(model, "info", {}).get("split", {})
     if split.get("kind") == "final":
         print("WARNING: this is the final model, trained on every session: these numbers are "

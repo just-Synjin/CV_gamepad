@@ -69,7 +69,8 @@ def load_model(name: str, cfg: dict, user: str):
             raise SystemExit(f"No model at {path}. Run scripts/train.py --model mlp --final first.")
         model = MLPModel(path)
         print(f"MLP trained {model.info.get('trained', '?')} on "
-              f"{len(model.info.get('split', {}).get('sessions', []))} sessions")
+              f"{len(model.info.get('split', {}).get('sessions', []))} sessions, "
+              f"{model.features} features")
         return model
     cal_path = calibration_path(cfg, user)
     if not cal_path.exists():

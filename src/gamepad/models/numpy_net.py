@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from gamepad.dataset import FEATURE_NAMES
+from gamepad.dataset import FEATURE_SETS, feature_set_of
 
 
 def relu(x: np.ndarray) -> np.ndarray:
@@ -53,8 +53,10 @@ class NumpyNet:
     def __init__(self, path: Path) -> None:
         with np.load(path, allow_pickle=False) as z:
             self.info = json.loads(str(z["info"]))
-            if self.info["features"] != FEATURE_NAMES:
-                raise ValueError(f"{path} was trained on other features; train it again.")
+            try:  # which feature set the network was trained on, from the column names
+                self.features = feature_set_of(self.info["features"])
+            except ValueError:
+                raise ValueError(f"{path} was trained on other features; train it again.") from None
             self.mean, self.std = z["mean"], z["std"]
             self.layers = []
             for i, spec in enumerate(self.info["layers"]):
@@ -76,13 +78,14 @@ class NumpyNet:
 
 
 def save_net(path: Path, layers: list[tuple[dict, list[np.ndarray]]], mean: np.ndarray,
-             std: np.ndarray, info: dict) -> None:
-    """layers: (spec, [W, b] or []) per layer, e.g. ({"type": "dense", "activation": "relu"}, [W, b])."""
+             std: np.ndarray, info: dict, features: str = "palm") -> None:
+    """layers: (spec, [W, b] or []) per layer, e.g. ({"type": "dense", "activation": "relu"}, [W, b]).
+    features: the feature set of dataset.FEATURE_SETS the network was trained on."""
     arrays = {"mean": mean, "std": std}
     for i, (spec, weights) in enumerate(layers):
         if weights:
             arrays[f"W{i}"], arrays[f"b{i}"] = weights
-    info = dict(info, layers=[spec for spec, _ in layers], features=FEATURE_NAMES)
+    info = dict(info, layers=[spec for spec, _ in layers], features=FEATURE_SETS[features])
     arrays["info"] = np.array(json.dumps(info))
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, **arrays)

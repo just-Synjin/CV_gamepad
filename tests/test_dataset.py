@@ -103,3 +103,15 @@ def test_padded_windows_cover_every_row_and_repeat_the_oldest(tmp_path):
     # matches the strict windows where those exist
     full, last = windows(s, "R", length=5)
     assert np.array_equal(w[last], full)
+
+
+def test_feature_sets_have_their_length_and_share_the_bend_columns(tmp_path):
+    from gamepad.dataset import BEND_COLS, FEATURE_SETS
+    folder = make_session(tmp_path)
+    loaded = {name: load_session(folder, name) for name in FEATURE_SETS}
+    for name, s in loaded.items():
+        assert s.X.shape[1] == len(FEATURE_SETS[name]) and s.features == name
+        assert [FEATURE_SETS[name][c] for c in BEND_COLS] == [
+            "bend_thumb", "bend_index", "bend_middle", "bend_ring", "bend_pinky"]
+    assert np.allclose(loaded["palm"].X[:, BEND_COLS], loaded["camera"].X[:, BEND_COLS])
+    assert np.allclose(loaded["camera_facing"].X[:, -1], loaded["camera"].facing)

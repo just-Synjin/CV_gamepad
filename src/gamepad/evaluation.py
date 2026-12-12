@@ -32,13 +32,12 @@ import numpy as np
 
 from gamepad.calibration import Calibration
 from gamepad.control import HandController
-from gamepad.dataset import FEATURE_NAMES, FINGERS, SessionData
+from gamepad.dataset import BEND_COLS, FINGERS, SessionData
 from gamepad.features import HandFeatures
 from gamepad.messages import Button
 from gamepad.models.rule import RuleModel
 from gamepad.recording.protocol import SIDES
 
-BEND_COLS = [FEATURE_NAMES.index(f"bend_{f.value}") for f in FINGERS]
 SCORE_BENT = 0.5
 
 

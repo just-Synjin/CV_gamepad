@@ -130,6 +130,7 @@ git. Paths in the config may be absolute to point to a shared partition.
 | `uv run python scripts/evaluate.py --model rule` | metrics of a finger model on the recorded sessions (section 6.11) |
 | `uv run python scripts/train.py [--test-participants P03]` | train the MLP and the 1D-CNN and compare them with the rule (section 6.12) |
 | `uv run python scripts/train.py --model mlp --final` | train the MLP of the live program on every session |
+| `uv run --group train python scripts/compare_features.py` | compare the feature sets: every person as test, 3 seeds (section 6.11) |
 | `uv run --group build python scripts/build_exe.py` | standalone program in `dist/GestureGamepad/` + zip for a release; build on Windows for the .exe (section 3) |
 
 `--output`: `none`, `console`, `evdev` (Linux), `vgamepad` (Windows), or
@@ -402,17 +403,32 @@ builds the sentence.
 
 `dataset.py` turns session folders into arrays. One sample is one hand in
 one frame; the left hand is mirrored (x -> -x) so one model serves both
-hands. 68 features: the 21 world landmarks in the hand's own coordinate
-system (63; origin at the wrist, y = wrist -> middle knuckle, x = across
-the knuckles made perpendicular to y, z = out of the palm; divided by the
-hand size), and the five bend values of `features.py` divided by 100.
-This rotation makes the numbers the same however the hand is turned to the
-camera, palm or back. Palm facing is deliberately *not* a model input
-(stored as `SessionData.facing` for the controller and the metrics): with
-it, and with only straight-fingered flipped hands in the data, the MLP
-learned that a flipped hand never bends a finger. On the recorded data the
-rotation brought the flipped and the normal relaxed hand from 2.2 to 1.2
-times the normal spread apart. They are computed with the same functions as the live
+hands. Three feature sets (`FEATURE_SETS`, chosen with
+`recognition.features` in `config.yaml` or `train.py --features`), all
+ending with the five bend values of `features.py` divided by 100 (columns
+63-67):
+
+| Set | Landmarks (63 numbers) | Extra |
+|---|---|---|
+| `palm` | in the hand's own axes: origin at the wrist, y = wrist -> middle knuckle, x = across the knuckles made perpendicular to y, z = out of the palm; divided by the hand size | - |
+| `camera` | relative to the wrist, divided by the hand size, in the camera's axes | - |
+| `camera_facing` | as `camera` | palm facing (the first models) |
+
+Why: with `camera_facing`, and with only straight-fingered flipped hands in
+the data (protocol 4), the MLP learned that a flipped hand never bends a
+finger, so buttons died while LT/RT was held. `palm` removes the
+front/back difference by rotation (on the recorded data the flipped and
+the normal relaxed hand moved from 2.2 to 1.2 times the normal spread
+apart); `camera` only drops the facing input and relies on protocol 5 data.
+Leave-one-person-out on 4 people, 3 seeds, unflipped hands only: MLP
+`camera_facing` F1 0.75 and 2.3 false presses per minute, `palm` 0.73 and
+4.5; the flipped-hand comparison needs protocol 5 data
+(`scripts/compare_features.py`, see `docs/runbook_ru.md`). The measured
+palm side is always kept as `SessionData.facing` for the controller and
+the metrics. A saved network stores its column names, so `NumpyNet` knows
+its feature set and the live program computes the same features
+(`MLPModel.features`); networks trained before the sets existed load as
+`camera_facing`. Features are computed with the same functions as the live
 pipeline, so training and live features cannot drift apart. `windows()`
 cuts causal windows of consecutive frames (past and present only, never
 across a frame where the hand was lost) for the sequence model. Sessions of
@@ -437,7 +453,7 @@ protocol versions 1-2 and aborted sessions are skipped.
 
 ### 6.12 Learned models: `models/mlp.py`, `models/cnn1d.py`, `models/numpy_net.py`, `scripts/train.py`
 
-- **MLP** (one frame): dense 68 -> 64 -> 32 -> 5, ReLU, dropout 0.2.
+- **MLP** (one frame): dense 68 (69 with `camera_facing`) -> 64 -> 32 -> 5, ReLU, dropout 0.2.
 - **1D-CNN** (time): a causal window of the last 15 frames (half a second)
   of one hand, `dataset.padded_windows` (every frame gets a window; missing
   history right after the hand appears repeats its oldest frame, as the
@@ -471,7 +487,14 @@ and flatten layers in numpy; the training script checks that numpy and
 Keras give the same output. Cost on the development machine: about 0.02 ms
 (MLP) and 0.06 ms (1D-CNN) per hand and frame. The script evaluates the
 rule and every trained model on the same test data and saves the table to
-`paths.results_dir`.
+`paths.results_dir`. `--no-save` keeps `models/` as it is (experiments).
+
+`scripts/compare_features.py` runs `train.py --no-save` for every feature
+set, every participant as the test person and several seeds (one training
+run can be lucky with few people; the 1D-CNN moved by about 0.1 F1 between
+seeds), and prints the mean per feature set and model (F1, flipped-hand
+F1, false presses per minute, missed presses), plus CSV and Markdown
+tables in `paths.results_dir`.
 
 ### 6.13 Workflow: from participants' zips to a trained model
 
@@ -484,7 +507,11 @@ rule and every trained model on the same test data and saves the table to
    `uv run python scripts/train.py --test-participants P03`: trains the MLP
    and the 1D-CNN on everybody else and tests them and the rule on that
    person. Repeat with other people in the
-   test set to see how much the numbers vary.
+   test set to see how much the numbers vary, or run
+   `scripts/compare_features.py` for all people, feature sets and seeds.
+5. Set the chosen `recognition.features`, then
+   `uv run python scripts/train.py --final --model mlp cnn1d` for the live
+   program. Step by step (in Russian), with the builds: `docs/runbook_ru.md`.
 
 ## 7. Measurement
 

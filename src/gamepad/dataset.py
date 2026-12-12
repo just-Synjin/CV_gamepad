@@ -6,18 +6,30 @@ so it looks like a right hand, and one model serves both hands. That
 doubles the data for every finger and keeps the models small. Which button
 a finger presses is decided later by the controller, per side.
 
-Features per sample (FEATURE_NAMES):
-- 63 numbers: the 21 world landmarks in the hand's own coordinate system
-  (see shape_features): position, distance, size and rotation of the hand
-  do not matter, only its shape;
-- 5 bend values from features.py, the same numbers the rule model uses,
-  divided by 100 to be on a similar scale as the rest.
+Features per sample: three *feature sets* (FEATURE_SETS), compared in the
+report (an ablation: change one part of the input, measure the effect):
+- "palm":   63 numbers, the 21 world landmarks in the hand's own coordinate
+            system (palm_frame_points): position, distance, size and
+            rotation of the hand do not matter, only its shape; + 5 bends.
+- "camera": 63 numbers, the world landmarks relative to the wrist, divided
+            by the hand size, in the camera's axes (camera_frame_points):
+            how the hand is tilted still shows; + 5 bends.
+- "camera_facing": "camera" + palm facing (front/back of the hand). The
+            first models used this set.
+The 5 bends are the numbers of features.py (the rule model's) divided by 100,
+always in columns 63-67.
 
-Which side of the hand faces the camera is *not* a model feature: a bent
-finger is a bent finger from both sides. When it was one (and every flipped
-hand in the data had straight fingers), the MLP learned "back of the hand to
-the camera = nothing bent" and the buttons died while LT/RT was held. The
-palm side is kept in SessionData.facing for the controller and the metrics.
+Why the sets: with "camera_facing", and with a flipped hand in the data
+always having straight fingers (protocol <= 4), the MLP learned "back of
+the hand to the camera = nothing bent" and the buttons died while LT/RT was
+held. "palm" removes the difference between front and back by rotation,
+"camera" only removes the facing input; protocol 5 adds bent fingers on
+flipped hands. Which set is best is measured, see docs/runbook_ru.md.
+The measured palm side is always kept in SessionData.facing, for the
+controller and the metrics.
+
+A saved model knows its feature set (numpy_net stores the names), so the
+live program always computes the features the model was trained on.
 
 The live pipeline computes the same features through the same functions:
 if training and live used two different implementations, a model could be
@@ -40,15 +52,39 @@ from gamepad.features import Finger, HandFeatures, compute_features
 from gamepad.recording.protocol import SIDES
 
 FINGERS = list(Finger)  # thumb, index, middle, ring, pinky: column order of y
-# "h" = hand coordinates (version 1 of the features used "p" = camera
-# coordinates and a "facing" column): a model trained on the old features
-# refuses to load instead of silently getting other numbers.
-FEATURE_NAMES = ([f"h{i}_{axis}" for i in range(21) for axis in "xyz"]
-                 + [f"bend_{f.value}" for f in FINGERS])
+_BENDS = [f"bend_{f.value}" for f in FINGERS]
+# Column names of every feature set. "h" = hand coordinates, "p" = camera
+# coordinates (so a model of one set never loads silently with another).
+FEATURE_SETS = {
+    "palm": [f"h{i}_{axis}" for i in range(21) for axis in "xyz"] + _BENDS,
+    "camera": [f"p{i}_{axis}" for i in range(21) for axis in "xyz"] + _BENDS,
+    "camera_facing": [f"p{i}_{axis}" for i in range(21) for axis in "xyz"] + _BENDS + ["facing"],
+}
+DEFAULT_FEATURES = "palm"
+FEATURE_NAMES = FEATURE_SETS[DEFAULT_FEATURES]
+BEND_COLS = list(range(63, 68))  # the five bends, the same columns in every set
 INDEX_MCP, MIDDLE_MCP, PINKY_MCP = 5, 9, 17
 
 
-def shape_features(world: np.ndarray, side: str) -> np.ndarray:
+def feature_set_of(names: list[str]) -> str:
+    """Which feature set these column names are (ValueError if none)."""
+    for name, columns in FEATURE_SETS.items():
+        if list(names) == columns:
+            return name
+    raise ValueError("unknown feature columns; train the model again")
+
+
+def camera_frame_points(world: np.ndarray, side: str) -> np.ndarray:
+    """(21, 3) world landmarks -> 63 numbers: relative to the wrist, in hand
+    sizes, in the camera's axes; left hand mirrored to look like a right one."""
+    rel = world - world[0]
+    rel = rel / (np.linalg.norm(rel[MIDDLE_MCP]) + 1e-9)
+    if side == "L":
+        rel = rel * np.array([-1.0, 1.0, 1.0])
+    return rel.reshape(-1)
+
+
+def palm_frame_points(world: np.ndarray, side: str) -> np.ndarray:
     """(21, 3) world landmarks -> 63 numbers in the hand's own coordinates.
 
     The left hand is first mirrored to look like a right one. Then three
@@ -73,18 +109,29 @@ def shape_features(world: np.ndarray, side: str) -> np.ndarray:
     return (rel @ rotation.T / size).reshape(-1)
 
 
-def model_vector(feat: HandFeatures, world: np.ndarray) -> np.ndarray:
-    """All model features of one hand in one frame (len(FEATURE_NAMES) numbers),
-    from its HandFeatures and world landmarks. Used for training and live
-    (models/mlp.py), so both see exactly the same numbers."""
+shape_features = palm_frame_points  # the name used before there were feature sets
+
+
+def model_vector(feat: HandFeatures, world: np.ndarray,
+                 features: str = DEFAULT_FEATURES) -> np.ndarray:
+    """All model features of one hand in one frame (len(FEATURE_SETS[features])
+    numbers), from its HandFeatures and world landmarks. Used for training
+    and live (models/mlp.py), so both see exactly the same numbers."""
     bends = [feat.bend[f] / 100.0 for f in FINGERS]
-    return np.concatenate([shape_features(world, feat.side), bends])
+    if features == "palm":
+        return np.concatenate([palm_frame_points(world, feat.side), bends])
+    points = camera_frame_points(world, feat.side)
+    if features == "camera":
+        return np.concatenate([points, bends])
+    if features == "camera_facing":
+        return np.concatenate([points, bends, [feat.palm_facing]])
+    raise ValueError(f"unknown feature set {features!r}, use one of {sorted(FEATURE_SETS)}")
 
 
 def hand_vector(image: np.ndarray, world: np.ndarray, side: str, mirrored: bool,
-                size: tuple[int, int]) -> np.ndarray:
+                size: tuple[int, int], features: str = DEFAULT_FEATURES) -> np.ndarray:
     """model_vector() straight from the landmarks of one hand."""
-    return model_vector(compute_features(image, world, side, mirrored, size), world)
+    return model_vector(compute_features(image, world, side, mirrored, size), world, features)
 
 
 
@@ -109,6 +156,7 @@ class SessionData:
     kind: np.ndarray       # (M,) block: neutral, single, combo, fist, ...
     move: np.ndarray       # (M,) hands moving around the guide rings
     n_frames: int = 0      # frames in the session, also those where no hand was seen
+    features: str = DEFAULT_FEATURES  # feature set of X
 
     @property
     def hold(self) -> np.ndarray:
@@ -120,7 +168,7 @@ class SessionData:
         return f"{self.participant}/{self.session}"
 
 
-def load_session(folder: Path) -> SessionData:
+def load_session(folder: Path, features: str = DEFAULT_FEATURES) -> SessionData:
     meta = yaml.safe_load((folder / "meta.yaml").read_text(encoding="utf-8"))
     with (folder / "labels.csv").open(encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -138,7 +186,7 @@ def load_session(folder: Path) -> SessionData:
                 continue
             world = points[f"{side}_world"][i]
             feat = compute_features(points[f"{side}_image"][i], world, side, mirrored, size)
-            cols["X"].append(model_vector(feat, world))
+            cols["X"].append(model_vector(feat, world, features))
             cols["facing"].append(feat.palm_facing)
             cols["y"].append([int(row[f"{side}_{f.value}"]) for f in FINGERS])
             cols["flip"].append(int(row[f"{side}_flip"]))
@@ -148,7 +196,7 @@ def load_session(folder: Path) -> SessionData:
             cols["phase"].append(row["phase"])
             cols["kind"].append(row["kind"])
             cols["move"].append(int(row["move"]))
-    n_feat = len(FEATURE_NAMES)
+    n_feat = len(FEATURE_SETS[features])
     return SessionData(
         folder=folder, participant=str(meta["participant"]), session=folder.name,
         condition=str(meta.get("condition", "")),
@@ -160,11 +208,12 @@ def load_session(folder: Path) -> SessionData:
         side=np.array(cols["side"]), frame=np.array(cols["frame"], dtype=np.int32),
         t=np.array(cols["t"]), phase=np.array(cols["phase"]), kind=np.array(cols["kind"]),
         move=np.array(cols["move"], dtype=np.int8),
-        n_frames=len(rows),
+        n_frames=len(rows), features=features,
     )
 
 
-def load_all(root: Path, min_protocol: int = 3) -> list[SessionData]:
+def load_all(root: Path, min_protocol: int = 3,
+             features: str = DEFAULT_FEATURES) -> list[SessionData]:
     """Every session under root (P??/S??_*/), skipping protocols older than
     min_protocol (versions 1 and 2 were too fast to follow) and aborted ones."""
     sessions = []
@@ -172,7 +221,7 @@ def load_all(root: Path, min_protocol: int = 3) -> list[SessionData]:
         meta = yaml.safe_load(meta_file.read_text(encoding="utf-8"))
         if meta.get("aborted") or int(meta.get("protocol_version", 0)) < min_protocol:
             continue
-        sessions.append(load_session(meta_file.parent))
+        sessions.append(load_session(meta_file.parent, features))
     return sessions
 
 
@@ -209,7 +258,7 @@ def sub_session(s: SessionData, frame_lo: int, frame_hi: int, tag: str = "") -> 
         condition=s.condition, protocol_version=s.protocol_version,
         X=s.X[keep], y=s.y[keep], flip=s.flip[keep], facing=s.facing[keep], side=s.side[keep],
         frame=s.frame[keep] - frame_lo, t=s.t[keep], phase=s.phase[keep], kind=s.kind[keep],
-        move=s.move[keep], n_frames=frame_hi - frame_lo)
+        move=s.move[keep], n_frames=frame_hi - frame_lo, features=s.features)
 
 
 def chunk_split(sessions: list[SessionData], chunk_s: float = 30.0

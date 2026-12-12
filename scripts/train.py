@@ -25,12 +25,18 @@ Training rows: trusted ("hold") frames, flipped hands included. Up to
 protocol 4 a flipped hand always had straight fingers; from protocol 5 on
 fingers are also bent while the hand is flipped (LT/RT + a button).
 
+Feature set (--features, default recognition.features in config.yaml):
+palm, camera or camera_facing, see dataset.py. The saved model remembers
+its set, the live program uses it automatically.
+
 Saves models/<model>.npz (run in numpy, see models/numpy_net.py) and the
 comparison table to <results_dir>/train_<time>.json.
+--no-save: compare only, keep the models already in models/ (for test
+splits, so an experiment never replaces the model of the live program).
 
-Run:  uv run python scripts/train.py [--model mlp cnn1d]
+Run:  uv run python scripts/train.py [--model mlp cnn1d] [--features palm|camera|camera_facing]
       [--test-participants P03 ... | --test-sessions P01/S04_lowlight ... | --final]
-      [--epochs 300] [--seed 0] [--config config.yaml]
+      [--no-save] [--epochs 300] [--seed 0] [--config config.yaml]
 """
 
 import argparse
@@ -44,7 +50,7 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")  # hide TensorFlow's start-up
 import numpy as np  # noqa: E402
 
 from gamepad.config import DEFAULT_CONFIG, load_config, resolve_path  # noqa: E402
-from gamepad.dataset import FINGERS, chunk_split, load_all, padded_windows  # noqa: E402
+from gamepad.dataset import FEATURE_SETS, FINGERS, chunk_split, load_all, padded_windows  # noqa: E402
 from gamepad.evaluation import RulePredictor, evaluate  # noqa: E402
 from gamepad.models.cnn1d import CNN1DModel  # noqa: E402
 from gamepad.models.mlp import MLPModel  # noqa: E402
@@ -170,12 +176,16 @@ def train_one(keras, name, fit, val, args, split):
     print(f"{name}: {len(X_fit)} training rows, stopped after {len(hist['loss'])} epochs, "
           f"best {best + 1}: train loss {hist['loss'][best]:.4f}, validation {hist['val_loss'][best]:.4f}")
 
-    out = resolve_path(args.models_dir) / f"{name}.npz"
+    if args.no_save:  # experiment only: a temporary file, models/ stays as it is
+        import tempfile
+        out = Path(tempfile.mkdtemp()) / f"{name}.npz"
+    else:
+        out = resolve_path(args.models_dir) / f"{name}.npz"
     info = {"split": split, "seed": args.seed, "epochs": len(hist["loss"]), "pos_weight": POS_WEIGHT,
             "trained": f"{datetime.now():%Y-%m-%d %H:%M}", "params": model.count_params()}
     if name == "cnn1d":
         info["window"] = WINDOW
-    save_net(out, export_layers(model), mean, std, info)
+    save_net(out, export_layers(model), mean, std, info, features=args.features)
     loaded = numpy_class(out)
     # The numpy forward pass must give what Keras gives, or the live program
     # would run another model than the one measured here.
@@ -195,18 +205,24 @@ def main() -> None:
                         help="all sessions of these people are the test set, e.g. P03")
     parser.add_argument("--final", action="store_true",
                         help="train on every session, no test set: the model for the live program")
+    parser.add_argument("--features", choices=sorted(FEATURE_SETS), default=None,
+                        help="feature set (default: recognition.features in config.yaml)")
+    parser.add_argument("--no-save", action="store_true",
+                        help="do not replace the models in models/ (experiments)")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     args = parser.parse_args()
     cfg = load_config(args.config)
     args.models_dir = cfg["paths"]["models_dir"]
+    args.features = args.features or cfg["recognition"].get("features", "palm")
+    print(f"Feature set: {args.features}")
     if args.final and (args.test_participants or args.test_sessions):
         raise SystemExit("--final trains on everything: do not name test data.")
 
     import keras  # imported here: the rest of the project does not need it
 
-    sessions = load_all(resolve_path(cfg["paths"]["recordings_dir"]))
+    sessions = load_all(resolve_path(cfg["paths"]["recordings_dir"]), features=args.features)
     train_parts, test, split = split_data(sessions, args)
     val = train_parts[::VAL_EVERY]
     fit = [p for i, p in enumerate(train_parts) if i % VAL_EVERY]
@@ -236,7 +252,8 @@ def main() -> None:
     out_dir = resolve_path(cfg["paths"]["results_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"train_{datetime.now():%Y%m%d_%H%M%S}.json"
-    path.write_text(json.dumps({"split": split, "results": results}, indent=2, default=float),
+    path.write_text(json.dumps({"split": split, "features": args.features, "seed": args.seed,
+                                "results": results}, indent=2, default=float),
                     encoding="utf-8")
     print(f"Saved {path}")
 

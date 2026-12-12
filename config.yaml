@@ -45,6 +45,12 @@ controls:
 #         needs <models_dir>/mlp.npz, no finger calibration
 recognition:
   model: mlp
+  # Feature set for training (scripts/train.py --features overrides):
+  #   palm:          landmarks rotated into the hand's own axes + bends
+  #   camera:        landmarks in the camera's axes + bends
+  #   camera_facing: camera + palm side (the first models)
+  # A trained model remembers its set; the live program needs nothing here.
+  features: palm
 
 # Rule baseline. A finger's score is how far it moved from the calibrated
 # relaxed angle (0.0) to the calibrated bent angle (1.0).

@@ -78,15 +78,34 @@ def test_live_predict_matches_training_rows(tmp_path):
     from gamepad.dataset import FINGERS, hand_vector
     from gamepad.features import compute_features
 
+    from gamepad.dataset import FEATURE_SETS
+
     rng = np.random.default_rng(3)
-    path = tmp_path / "m.npz"
-    save_net(path, [({"type": "dense", "activation": "relu"}, [rng.normal(size=(N, 8)), np.zeros(8)]),
-                    ({"type": "dense", "activation": "sigmoid"}, [rng.normal(size=(8, 5)), np.zeros(5)])],
-             rng.normal(size=N), np.ones(N) * 2.0, {})
-    model = MLPModel(path)
-    for side in ("L", "R"):
-        world = rng.normal(size=(21, 3)) * 0.02
-        image = np.abs(rng.normal(size=(21, 2))) * 0.3 + 0.3
-        live = model.predict(compute_features(image, world, side, True, (640, 480)), world)
-        offline = model.predict_batch(hand_vector(image, world, side, True, (640, 480))[None])[0]
-        assert np.allclose([live[f] for f in FINGERS], offline)
+    for features, names in FEATURE_SETS.items():
+        n = len(names)
+        path = tmp_path / f"{features}.npz"
+        save_net(path, [({"type": "dense", "activation": "relu"}, [rng.normal(size=(n, 8)), np.zeros(8)]),
+                        ({"type": "dense", "activation": "sigmoid"}, [rng.normal(size=(8, 5)), np.zeros(5)])],
+                 rng.normal(size=n), np.ones(n) * 2.0, {}, features=features)
+        model = MLPModel(path)
+        assert model.features == features  # the model knows its feature set
+        for side in ("L", "R"):
+            world = rng.normal(size=(21, 3)) * 0.02
+            image = np.abs(rng.normal(size=(21, 2))) * 0.3 + 0.3
+            live = model.predict(compute_features(image, world, side, True, (640, 480)), world)
+            offline = model.predict_batch(
+                hand_vector(image, world, side, True, (640, 480), features)[None])[0]
+            assert np.allclose([live[f] for f in FINGERS], offline)
+
+
+def test_model_of_the_first_feature_version_still_loads(tmp_path):
+    """mlp.npz files trained before there were feature sets used p0_x.. + facing."""
+    from gamepad.dataset import FEATURE_SETS
+    old = [f"p{i}_{a}" for i in range(21) for a in "xyz"] + [
+        "bend_thumb", "bend_index", "bend_middle", "bend_ring", "bend_pinky", "facing"]
+    assert FEATURE_SETS["camera_facing"] == old
+    path = tmp_path / "old.npz"
+    n = len(old)
+    save_net(path, [({"type": "dense", "activation": "sigmoid"}, [np.zeros((n, 5)), np.zeros(5)])],
+             np.zeros(n), np.ones(n), {}, features="camera_facing")
+    assert MLPModel(path).features == "camera_facing"

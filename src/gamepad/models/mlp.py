@@ -1,6 +1,6 @@
 """MLP finger model: looks at one frame of one hand.
 
-Input: the 68 features of dataset.py. Output: one probability per finger
+Input: one feature set of dataset.py (68 or 69 numbers). Output: one probability per finger
 (thumb..pinky) that it is bent; five independent sigmoids, not a softmax,
 because several fingers can be bent at the same time (multi-label).
 Trained in scripts/train.py, run in numpy (numpy_net.py).
@@ -27,6 +27,7 @@ class MLPModel:
     def __init__(self, path: Path) -> None:
         self.net = NumpyNet(path)
         self.info = self.net.info
+        self.features = self.net.features  # feature set it was trained on
 
     def predict_batch(self, X: np.ndarray) -> np.ndarray:
         """(N, F) feature rows -> (N, 5) scores."""
@@ -37,5 +38,5 @@ class MLPModel:
 
     def predict(self, feat: HandFeatures, world: np.ndarray) -> dict[Finger, float]:
         """Live: one hand in one frame -> score per finger, like RuleModel.predict."""
-        row = self.predict_batch(model_vector(feat, world)[None, :])[0]
+        row = self.predict_batch(model_vector(feat, world, self.features)[None, :])[0]
         return {f: float(v) for f, v in zip(FINGERS, row)}
