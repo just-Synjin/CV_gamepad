@@ -32,7 +32,11 @@ from gamepad.features import Finger
 #    next pose and get ready).
 # 4: fists and hand shapes with 3-4 bent fingers, so that later buttons
 #    built from them (L3/R3 = fist, maybe Start/Select) have training data.
-PROTOCOL_VERSION = 4
+# 5: fingers bent while that hand is flipped (back of the hand to the camera,
+#    as when holding LT/RT and pressing a button). Before, a flipped hand
+#    always had straight fingers, and the MLP learned "flipped = nothing
+#    bent". Palm-only flips once instead of twice, to keep the length.
+PROTOCOL_VERSION = 5
 SIDES = ("L", "R")
 SIDE_NAMES = {"L": "LEFT", "R": "RIGHT"}
 
@@ -49,6 +53,7 @@ SINGLE_REPEATS = 2
 COMBOS_PER_SESSION = 4
 SHAPES_PER_SESSION = 3
 MOVING_PRESSES = 5
+FLIP_REPEATS = {4: 2, 5: 1}  # palm-only flips: each hand and both, this many times
 
 Key = tuple[str, Finger]  # ("R", Finger.INDEX)
 
@@ -116,7 +121,7 @@ class Segment:
     start_s: float
     end_s: float
     target: Target
-    kind: str  # intro, neutral, single, combo, flip, move_rest, move_single
+    kind: str  # intro, neutral, single, combo, flip, flip_single, fist, shape, move_rest, move_single
 
     @property
     def labelled(self) -> bool:
@@ -202,8 +207,13 @@ def hand(side: str, straight: tuple[Finger, ...] = ()) -> frozenset[Key]:
     return frozenset((side, f) for f in Finger if f not in straight)
 
 
-def build_protocol(seed: int) -> Protocol:
-    """One session, about 6 minutes. Same seed -> same timeline."""
+def build_protocol(seed: int, version: int = PROTOCOL_VERSION) -> Protocol:
+    """One session, about 6.5 minutes. Same seed and version -> same timeline.
+
+    `version` rebuilds the timeline of an older recording (4 or 5), so the
+    check of old sessions against their seed keeps working."""
+    if version not in FLIP_REPEATS:
+        raise ValueError(f"cannot rebuild protocol version {version}")
     rng = random.Random(seed)
     b = _Builder(rng)
     b.add(NEUTRAL, INTRO_S, "intro")
@@ -222,11 +232,26 @@ def build_protocol(seed: int) -> Protocol:
     for bent in rng.sample(cross + same, COMBOS_PER_SESSION):
         b.press(Target(bent=bent), "combo")
 
-    # Palm flips: each hand alone and both together, twice.
-    flips = [frozenset({"L"}), frozenset({"R"}), frozenset(SIDES)] * 2
+    # Palm flips: each hand alone and both together.
+    flips = [frozenset({"L"}), frozenset({"R"}), frozenset(SIDES)] * FLIP_REPEATS[version]
     rng.shuffle(flips)
     for flipped in flips:
         b.press(Target(flipped=flipped), "flip")
+
+    if version >= 5:
+        # Every finger of a flipped hand (LT/RT held + a button). One hand at
+        # a time; between the presses it stays flipped and relaxed, so the
+        # participant does not have to turn it and bend a finger in the same
+        # short moment.
+        sides = list(SIDES)
+        rng.shuffle(sides)
+        for side in sides:
+            flipped = Target(flipped=frozenset({side}))
+            fingers = list(Finger)
+            rng.shuffle(fingers)
+            for finger in fingers:
+                b.press(Target(bent=frozenset({(side, finger)}), flipped=flipped.flipped),
+                        "flip_single", rest=flipped)
 
     # Fists (left, right, both) and a few hand shapes with 3-4 bent fingers.
     fists = [hand("L"), hand("R"), hand("L") | hand("R")]
@@ -248,4 +273,4 @@ def build_protocol(seed: int) -> Protocol:
 
     # Last rest: compare with the first one to see fatigue.
     b.add(NEUTRAL, NEUTRAL_BLOCK_S, "neutral")
-    return Protocol(seed=seed, segments=b.segments)
+    return Protocol(seed=seed, segments=b.segments, version=version)

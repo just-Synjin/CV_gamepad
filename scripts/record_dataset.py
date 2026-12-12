@@ -108,7 +108,10 @@ def draw_prompt(frame, ui: UIText, protocol: Protocol, t: float, hands_seen: int
     if following is not None:
         # While resting, the next pose is what matters: show it bright the
         # whole time, so there is time to read it before the bar is full.
-        soon = not active or change_at - t < WARN_BEFORE_S
+        # A flipped hand with relaxed fingers between flipped presses is a
+        # rest too.
+        resting = not seg.target.bent and (not seg.target.flipped or seg.kind == "flip_single")
+        soon = resting or change_at - t < WARN_BEFORE_S
         nxt = ui.tr("next", text=following.target.text(ui))
         texts.append((nxt, (10, 54), ui.fit_size(nxt, 26, w - 20), YELLOW if soon else GRAY))
         # Seconds left, white on a black box: readable over the yellow bar.

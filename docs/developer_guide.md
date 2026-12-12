@@ -339,10 +339,16 @@ Participants record at home (different cameras and rooms) following
 author's voice). Participants are pseudonyms `P01`, `P02`,
 ...; the mapping to real people is kept outside the repository.
 
-- `recording/protocol.py`: the session timeline (~5.8 min, protocol
-  version 4), built from a seed that is saved with the recording. Blocks:
+- `recording/protocol.py`: the session timeline (~6.6 min, protocol
+  version 5), built from a seed that is saved with the recording
+  (`build_protocol(seed, version)` also rebuilds version 4, so old sessions
+  are still checked against their seed). Blocks:
   rest (15 s, three times, to measure false activations and fatigue), every
-  finger alone twice, 4 two-button combinations, 6 palm flips, fists (left,
+  finger alone twice, 4 two-button combinations, 3 palm flips (left, right,
+  both; 6 in version 4), every finger bent on a flipped hand (version 5: one
+  hand at a time, the hand stays flipped and relaxed between the presses;
+  before, a flipped hand always had straight fingers and the MLP learned
+  "flipped = nothing bent", so buttons died while LT/RT was held), fists (left,
   right, both) and 3 named hand shapes with 3-4 bent fingers (thumb up,
   point, V sign, horns), and 5 presses while the hands move around guide
   rings (drawn around each hand when the block starts, with a dot to follow,
@@ -368,12 +374,16 @@ author's voice). Participants are pseudonyms `P01`, `P02`,
 
 `scripts/check_recordings.py` (logic in `recording/check.py`) first unpacks
 participants' zips, accepting only the expected `P??/S??_*/file` layout
-(the zips come from other computers, so no absolute paths or `..`), then
+inside the zip's own session folder (the zips come from other computers, so
+no absolute paths or `..`; and a duplicated zip such as
+`P05_S01_normal (1).zip`, when two people used the same ID, is skipped
+instead of overwriting the first session), then
 checks each session: integrity (all files agree on the frame count; labels
 match the timeline rebuilt from the seed), capture (FPS, longest pause,
 share of frames with each hand) and agreement with the rule baseline using
 the participant's calibration (asked-for bends seen as bent, fingers bent
-at rest, palm flips seen). Agreement is not accuracy, the rule model has
+at rest, palm flips seen, and from protocol 5 bends seen on a flipped
+hand, `flip_press_agree`). Agreement is not accuracy, the rule model has
 its own errors, but a low value flags swapped hands, a participant lagging
 behind the bar or a shallow calibration. Nothing is deleted.
 
@@ -392,9 +402,17 @@ builds the sentence.
 
 `dataset.py` turns session folders into arrays. One sample is one hand in
 one frame; the left hand is mirrored (x -> -x) so one model serves both
-hands. 69 features: the 21 world landmarks relative to the wrist and divided
-by the hand size (63), the five bend values of `features.py` divided by 100,
-and palm facing. They are computed with the same functions as the live
+hands. 68 features: the 21 world landmarks in the hand's own coordinate
+system (63; origin at the wrist, y = wrist -> middle knuckle, x = across
+the knuckles made perpendicular to y, z = out of the palm; divided by the
+hand size), and the five bend values of `features.py` divided by 100.
+This rotation makes the numbers the same however the hand is turned to the
+camera, palm or back. Palm facing is deliberately *not* a model input
+(stored as `SessionData.facing` for the controller and the metrics): with
+it, and with only straight-fingered flipped hands in the data, the MLP
+learned that a flipped hand never bends a finger. On the recorded data the
+rotation brought the flipped and the normal relaxed hand from 2.2 to 1.2
+times the normal spread apart. They are computed with the same functions as the live
 pipeline, so training and live features cannot drift apart. `windows()`
 cuts causal windows of consecutive frames (past and present only, never
 across a frame where the hand was lost) for the sequence model. Sessions of
@@ -402,8 +420,9 @@ protocol versions 1-2 and aborted sessions are skipped.
 
 `evaluation.py` gives the same metrics for every model (anything with
 `scores(session) -> (M, 5)` in [0, 1]):
-- frame metrics on trusted frames of unflipped hands: precision, recall, F1
-  and confusion counts per finger, threshold 0.5;
+- frame metrics on trusted frames: precision, recall, F1 and confusion
+  counts per finger, threshold 0.5, apart for unflipped hands (the main
+  numbers) and for flipped ones (`macro_f1_flipped`, from protocol 5 on);
 - event metrics: the scores of the whole session go through the live
   `HandController` (hysteresis, release when the hand is lost, hold when
   edge-on). A press event that overlaps no asked-for stretch of that finger
@@ -418,7 +437,7 @@ protocol versions 1-2 and aborted sessions are skipped.
 
 ### 6.12 Learned models: `models/mlp.py`, `models/cnn1d.py`, `models/numpy_net.py`, `scripts/train.py`
 
-- **MLP** (one frame): dense 69 -> 64 -> 32 -> 5, ReLU, dropout 0.2.
+- **MLP** (one frame): dense 68 -> 64 -> 32 -> 5, ReLU, dropout 0.2.
 - **1D-CNN** (time): a causal window of the last 15 frames (half a second)
   of one hand, `dataset.padded_windows` (every frame gets a window; missing
   history right after the hand appears repeats its oldest frame, as the
@@ -433,8 +452,8 @@ once) and are trained with a weighted binary cross-entropy: a bent finger
 is rare (1-3 % of the frames), so missing one costs 5 times more
 (`POS_WEIGHT`); without it the models learned to answer "never bent". Inputs
 are standardised with the training mean and standard deviation (saved with
-the weights). Training rows are trusted frames, flipped hands included with
-relaxed fingers. A fifth of the training chunks is validation for early
+the weights). Training rows are trusted frames, flipped hands included
+(with relaxed fingers up to protocol 4, also bent from protocol 5). A fifth of the training chunks is validation for early
 stopping (patience 15); the seed is fixed.
 
 Split: `--test-participants` (all sessions of these people are the test

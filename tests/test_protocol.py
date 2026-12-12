@@ -17,7 +17,7 @@ def test_segments_follow_each_other_without_gaps():
 
 def test_session_length_and_coverage():
     p = build_protocol(3)
-    assert 180 < p.duration_s < 400  # 3 to 6.5 minutes
+    assert 180 < p.duration_s < 420  # 3 to 7 minutes
     bent = {key for seg in p.segments if seg.kind == "single" for key in seg.target.bent}
     assert bent == set(all_keys())  # every finger of both hands is asked for
     assert sum(seg.kind == "neutral" for seg in p.segments) == 3
@@ -66,6 +66,22 @@ def test_every_hold_has_trusted_frames():
     for seg in p.segments:
         if seg.target.bent or seg.target.flipped:
             assert seg.end_s - seg.start_s > 2 * TRANSITION_S
+
+
+def test_every_finger_is_also_bent_on_a_flipped_hand():
+    p = build_protocol(4)
+    flipped = [seg.target for seg in p.segments if seg.kind == "flip_single" and seg.target.bent]
+    assert {key for t in flipped for key in t.bent} == set(all_keys())
+    # the bent finger always belongs to the flipped hand
+    assert all({side for side, _ in t.bent} == set(t.flipped) for t in flipped)
+
+
+def test_old_version_is_rebuilt_without_the_new_block():
+    old = build_protocol(4, version=4)
+    assert old.version == 4
+    assert not any(seg.kind == "flip_single" for seg in old.segments)
+    assert sum(seg.kind == "flip" and bool(seg.target.flipped) for seg in old.segments) == 6
+    assert build_protocol(4).duration_s > old.duration_s
 
 
 def test_fists_are_in_every_session():

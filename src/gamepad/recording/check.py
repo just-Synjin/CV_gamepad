@@ -40,6 +40,7 @@ MIN_VISIBLE = 0.90         # each hand seen in at least 90 % of the frames
 MIN_PRESS_AGREEMENT = 0.70  # rule says "bent" for at least 70 % of asked-for bends
 MAX_REST_FALSE = 0.05       # rule says "bent" for at most 5 % of fingers at rest
 MIN_FLIP_AGREEMENT = 0.70
+MIN_FLIP_PRESS_AGREEMENT = 0.50  # bends on a flipped hand (protocol 5): the rule sees them worse
 SCORE_BENT = 0.5            # rule score above this counts as "bent"
 FACING_BACK = -0.25         # palm facing below this counts as flipped (config palm.back_press)
 
@@ -70,16 +71,21 @@ def unpack_zips(root: Path, log=print) -> None:
 
     The zips come from other people's computers, so their content is
     checked before extracting: only the expected file layout is allowed,
-    never absolute paths or "..", which could write outside the folder."""
+    never absolute paths or "..", which could write outside the folder.
+    Every file must also lie in the zip's *own* session folder: a renamed
+    or duplicated zip ("P05_S01_normal (1).zip" when two people used the
+    same ID) would otherwise overwrite a session that is already there."""
     for archive in sorted(root.glob("P[0-9][0-9]_S[0-9][0-9]_*.zip")):
         participant, session = archive.stem.split("_", 1)
+        folder = f"{participant}/{session}/"
         if (root / participant / session).exists():
             continue
         with zipfile.ZipFile(archive) as z:
             names = [n for n in z.namelist() if not n.endswith("/")]
-            bad = [n for n in names if not MEMBER.fullmatch(n)]
+            bad = [n for n in names if not (MEMBER.fullmatch(n) and n.startswith(folder))]
             if bad:
-                log(f"SKIPPED {archive.name}: unexpected files inside, e.g. {bad[0]}")
+                log(f"SKIPPED {archive.name}: files outside {folder} inside, e.g. {bad[0]} "
+                    "(renamed zip or the same participant ID twice? rename it by hand)")
                 continue
             z.extractall(root, members=names)
         log(f"Unpacked {archive.name}")
@@ -133,10 +139,14 @@ def check_session(folder: Path) -> Report:
     if not (folder / "calibration.yaml").exists():
         rep.warnings.append("no calibration.yaml: rule agreement not checked")
 
-    protocol = build_protocol(int(meta["seed"]))
-    mismatched = sum(1 for row, ti in zip(rows, t) if protocol.phase_at(float(ti)) != row["phase"])
-    if mismatched and meta.get("protocol_version") == PROTOCOL_VERSION:
-        rep.errors.append(f"labels differ from the timeline rebuilt from the seed in {mismatched} frames")
+    try:
+        protocol = build_protocol(int(meta["seed"]), int(meta.get("protocol_version", 0)))
+    except ValueError:  # versions 1-3 cannot be rebuilt any more
+        protocol = None
+    if protocol is not None:
+        mismatched = sum(1 for row, ti in zip(rows, t) if protocol.phase_at(float(ti)) != row["phase"])
+        if mismatched:
+            rep.errors.append(f"labels differ from the timeline rebuilt from the seed in {mismatched} frames")
 
     # --- 2. capture quality -------------------------------------------------
     gaps_ms = np.diff(t) * 1000 if n > 1 else np.array([0.0])
@@ -169,6 +179,7 @@ def _rule_agreement(folder: Path, meta: dict, rows: list[dict], data: dict, rep:
     mirrored = bool(cam.get("mirror", True))
 
     press_hits = press_total = rest_false = rest_total = flip_hits = flip_total = 0
+    flip_press_hits = flip_press_total = 0
     per_finger = {(s, f): [0, 0] for s in SIDES for f in Finger}  # hits, total of asked-for bends
     for i, row in enumerate(rows):
         if row["phase"] != "hold":
@@ -183,7 +194,13 @@ def _rule_agreement(folder: Path, meta: dict, rows: list[dict], data: dict, rep:
             if row[f"{side}_flip"] == "1":
                 flip_total += 1
                 flip_hits += feat.palm_facing < FACING_BACK
-                continue  # finger angles of a flipped hand are not comparable
+                # Asked-for bends of a flipped hand: counted apart, the rule's
+                # angles from the back of the hand are less reliable.
+                for finger in Finger:
+                    if row[f"{side}_{finger.value}"] == "1":
+                        flip_press_total += 1
+                        flip_press_hits += scores.get(finger, 0.0) >= SCORE_BENT
+                continue
             for finger in Finger:
                 bent = scores.get(finger, 0.0) >= SCORE_BENT
                 if row[f"{side}_{finger.value}"] == "1":
@@ -214,3 +231,8 @@ def _rule_agreement(folder: Path, meta: dict, rows: list[dict], data: dict, rep:
         rep.stats["flip_agree"] = round(flips, 3)
         if flips < MIN_FLIP_AGREEMENT:
             rep.warnings.append(f"palm flips seen only in {flips:.0%} of flip frames")
+    if flip_press_total:
+        agreement = flip_press_hits / flip_press_total
+        rep.stats["flip_press_agree"] = round(agreement, 3)
+        if agreement < MIN_FLIP_PRESS_AGREEMENT:
+            rep.warnings.append(f"bends of a flipped hand seen by the rule model only {agreement:.0%}")

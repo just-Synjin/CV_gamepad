@@ -7,12 +7,17 @@ doubles the data for every finger and keeps the models small. Which button
 a finger presses is decided later by the controller, per side.
 
 Features per sample (FEATURE_NAMES):
-- 63 numbers: the 21 world landmarks relative to the wrist, divided by the
-  hand size (wrist -> middle knuckle), so position and distance to the
-  camera do not matter, only the hand's shape;
+- 63 numbers: the 21 world landmarks in the hand's own coordinate system
+  (see shape_features): position, distance, size and rotation of the hand
+  do not matter, only its shape;
 - 5 bend values from features.py, the same numbers the rule model uses,
-  divided by 100 to be on a similar scale as the rest;
-- palm facing (front/back of the hand), from features.py.
+  divided by 100 to be on a similar scale as the rest.
+
+Which side of the hand faces the camera is *not* a model feature: a bent
+finger is a bent finger from both sides. When it was one (and every flipped
+hand in the data had straight fingers), the MLP learned "back of the hand to
+the camera = nothing bent" and the buttons died while LT/RT was held. The
+palm side is kept in SessionData.facing for the controller and the metrics.
 
 The live pipeline computes the same features through the same functions:
 if training and live used two different implementations, a model could be
@@ -35,19 +40,37 @@ from gamepad.features import Finger, HandFeatures, compute_features
 from gamepad.recording.protocol import SIDES
 
 FINGERS = list(Finger)  # thumb, index, middle, ring, pinky: column order of y
-FEATURE_NAMES = ([f"p{i}_{axis}" for i in range(21) for axis in "xyz"]
-                 + [f"bend_{f.value}" for f in FINGERS] + ["facing"])
-MIDDLE_MCP = 9
+# "h" = hand coordinates (version 1 of the features used "p" = camera
+# coordinates and a "facing" column): a model trained on the old features
+# refuses to load instead of silently getting other numbers.
+FEATURE_NAMES = ([f"h{i}_{axis}" for i in range(21) for axis in "xyz"]
+                 + [f"bend_{f.value}" for f in FINGERS])
+INDEX_MCP, MIDDLE_MCP, PINKY_MCP = 5, 9, 17
 
 
 def shape_features(world: np.ndarray, side: str) -> np.ndarray:
-    """(21, 3) world landmarks -> 63 numbers: relative to the wrist, in hand sizes,
-    left hand mirrored to look like a right one."""
+    """(21, 3) world landmarks -> 63 numbers in the hand's own coordinates.
+
+    The left hand is first mirrored to look like a right one. Then three
+    axes are built from the palm itself:
+      y: wrist -> middle knuckle (along the hand),
+      x: pinky knuckle -> index knuckle, made perpendicular to y (across the palm),
+      z: perpendicular to both (out of the palm, the side fingers bend away from).
+    Every point is written in these axes, relative to the wrist and divided
+    by the hand size (wrist -> middle knuckle). This is a *rotation* to a
+    canonical pose: however the hand is turned to the camera, palm or back,
+    upright or tilted, the same hand shape gives the same numbers."""
     rel = world - world[0]
-    rel = rel / (np.linalg.norm(rel[MIDDLE_MCP]) + 1e-9)
     if side == "L":
         rel = rel * np.array([-1.0, 1.0, 1.0])
-    return rel.reshape(-1)
+    size = np.linalg.norm(rel[MIDDLE_MCP]) + 1e-9
+    y = rel[MIDDLE_MCP] / size
+    across = rel[INDEX_MCP] - rel[PINKY_MCP]
+    x = across - (across @ y) * y           # remove the part along y (Gram-Schmidt)
+    x = x / (np.linalg.norm(x) + 1e-9)
+    z = np.cross(x, y)
+    rotation = np.stack([x, y, z])          # rows = the new axes
+    return (rel @ rotation.T / size).reshape(-1)
 
 
 def model_vector(feat: HandFeatures, world: np.ndarray) -> np.ndarray:
@@ -55,13 +78,15 @@ def model_vector(feat: HandFeatures, world: np.ndarray) -> np.ndarray:
     from its HandFeatures and world landmarks. Used for training and live
     (models/mlp.py), so both see exactly the same numbers."""
     bends = [feat.bend[f] / 100.0 for f in FINGERS]
-    return np.concatenate([shape_features(world, feat.side), bends, [feat.palm_facing]])
+    return np.concatenate([shape_features(world, feat.side), bends])
 
 
 def hand_vector(image: np.ndarray, world: np.ndarray, side: str, mirrored: bool,
                 size: tuple[int, int]) -> np.ndarray:
-    """model_vector() straight from the landmarks of a recording."""
+    """model_vector() straight from the landmarks of one hand."""
     return model_vector(compute_features(image, world, side, mirrored, size), world)
+
+
 
 
 @dataclass
@@ -76,6 +101,7 @@ class SessionData:
     X: np.ndarray          # (M, F) features
     y: np.ndarray          # (M, 5) target: finger bent (thumb..pinky)
     flip: np.ndarray       # (M,) target: back of the hand to the camera
+    facing: np.ndarray     # (M,) measured palm side (features.palm_facing), for the controller
     side: np.ndarray       # (M,) "L" / "R"
     frame: np.ndarray      # (M,) frame index in the session
     t: np.ndarray          # (M,) seconds since the session start
@@ -104,14 +130,16 @@ def load_session(folder: Path) -> SessionData:
     size = (int(cam.get("width", 640)), int(cam.get("height", 480)))
     mirrored = bool(cam.get("mirror", True))
 
-    cols: dict[str, list] = {k: [] for k in ("X", "y", "flip", "side", "frame", "t", "phase",
-                                             "kind", "move")}
+    cols: dict[str, list] = {k: [] for k in ("X", "y", "flip", "facing", "side", "frame", "t",
+                                             "phase", "kind", "move")}
     for i, row in enumerate(rows):
         for side in SIDES:
             if row[f"{side}_visible"] != "1":
                 continue
-            cols["X"].append(hand_vector(points[f"{side}_image"][i], points[f"{side}_world"][i],
-                                         side, mirrored, size))
+            world = points[f"{side}_world"][i]
+            feat = compute_features(points[f"{side}_image"][i], world, side, mirrored, size)
+            cols["X"].append(model_vector(feat, world))
+            cols["facing"].append(feat.palm_facing)
             cols["y"].append([int(row[f"{side}_{f.value}"]) for f in FINGERS])
             cols["flip"].append(int(row[f"{side}_flip"]))
             cols["side"].append(side)
@@ -128,6 +156,7 @@ def load_session(folder: Path) -> SessionData:
         X=np.array(cols["X"], dtype=np.float32).reshape(-1, n_feat),
         y=np.array(cols["y"], dtype=np.int8).reshape(-1, len(FINGERS)),
         flip=np.array(cols["flip"], dtype=np.int8),
+        facing=np.array(cols["facing"], dtype=np.float32),
         side=np.array(cols["side"]), frame=np.array(cols["frame"], dtype=np.int32),
         t=np.array(cols["t"]), phase=np.array(cols["phase"]), kind=np.array(cols["kind"]),
         move=np.array(cols["move"], dtype=np.int8),
@@ -178,7 +207,7 @@ def sub_session(s: SessionData, frame_lo: int, frame_hi: int, tag: str = "") -> 
     return SessionData(
         folder=s.folder, participant=s.participant, session=s.session + tag,
         condition=s.condition, protocol_version=s.protocol_version,
-        X=s.X[keep], y=s.y[keep], flip=s.flip[keep], side=s.side[keep],
+        X=s.X[keep], y=s.y[keep], flip=s.flip[keep], facing=s.facing[keep], side=s.side[keep],
         frame=s.frame[keep] - frame_lo, t=s.t[keep], phase=s.phase[keep], kind=s.kind[keep],
         move=s.move[keep], n_frames=frame_hi - frame_lo)
 

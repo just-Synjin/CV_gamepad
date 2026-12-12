@@ -32,13 +32,15 @@ def main() -> None:
         return
 
     columns = ["status", "frames", "minutes", "protocol", "fps", "max_gap_ms", "L_visible",
-               "R_visible", "press_agree", "rest_false", "flip_agree", "worst_finger"]
+               "R_visible", "press_agree", "rest_false", "flip_agree", "flip_press_agree",
+               "worst_finger"]
     reports = [check_session(folder) for folder in sessions]
-    print(f"\n{'session':<18}" + "".join(f"{c:>13}" for c in columns))
+    widths = [max(13, len(c) + 1) for c in columns]
+    print(f"\n{'session':<18}" + "".join(f"{c:>{w}}" for c, w in zip(columns, widths)))
     for rep in reports:
         values = {"status": rep.status} | rep.stats
         name = f"{rep.folder.parent.name}/{rep.folder.name}"
-        print(f"{name:<18}" + "".join(f"{str(values.get(c, '-')):>13}" for c in columns))
+        print(f"{name:<18}" + "".join(f"{str(values.get(c, '-')):>{w}}" for c, w in zip(columns, widths)))
     print()
     for rep in reports:
         for msg in rep.errors:

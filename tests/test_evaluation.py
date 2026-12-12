@@ -1,7 +1,7 @@
 import numpy as np
 
 from gamepad.dataset import FEATURE_NAMES, SessionData
-from gamepad.evaluation import FACING_COL, frame_counts, session_events
+from gamepad.evaluation import frame_counts, session_events
 
 RULES = {"press_at": 0.6, "release_at": 0.4}
 PALM = {"back_press": -0.25, "back_release": -0.10, "edge_zone": 0.20}
@@ -11,12 +11,13 @@ def session(target_index):
     """Right hand only, 30 FPS, index finger asked for where target_index is 1."""
     n = len(target_index)
     X = np.zeros((n, len(FEATURE_NAMES)), np.float32)
-    X[:, FACING_COL] = 0.9  # palm to the camera
     y = np.zeros((n, 5), np.int8)
     y[:, 1] = target_index
     return SessionData(
         folder=None, participant="P01", session="S01_normal", condition="normal",
-        protocol_version=4, X=X, y=y, flip=np.zeros(n, np.int8), side=np.array(["R"] * n),
+        protocol_version=4, X=X, y=y, flip=np.zeros(n, np.int8),
+        facing=np.full(n, 0.9, np.float32),  # palm to the camera
+        side=np.array(["R"] * n),
         frame=np.arange(n), t=np.arange(n) / 30, phase=np.array(["hold"] * n),
         kind=np.array(["single"] * n), move=np.zeros(n, np.int8), n_frames=n)
 

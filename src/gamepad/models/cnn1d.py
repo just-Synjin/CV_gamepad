@@ -1,7 +1,7 @@
 """1D-CNN finger model: looks at the last frames of one hand, not just one.
 
 Input: a causal window of the last `window` frames (about half a second),
-each with the 69 features of dataset.py, oldest first. Convolutions slide
+each with the 68 features of dataset.py, oldest first. Convolutions slide
 along the time axis, so the network can see *how* the hand got where it is:
 a finger that bends quickly is a press, a finger that creeps over minutes
 or flickers while the palm turns is not. This is the temporal model of the

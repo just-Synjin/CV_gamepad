@@ -7,8 +7,9 @@ Two families of metrics:
 
 Frame metrics: every trusted ("hold") row and every finger is one yes/no
 decision, score >= 0.5 = "bent". Precision, recall, F1 and the confusion
-counts per finger. Rows of a flipped hand are left out (finger angles of a
-hand seen from the back are another problem, see the flip metrics).
+counts per finger, counted apart for hands with the palm to the camera
+(the main numbers) and for flipped hands (back to the camera, LT/RT held).
+Flipped hands with bent fingers exist only from protocol version 5 on.
 
 Event metrics, what a player feels: the scores of the whole session, in time
 order and with the transition frames, go through the same HandController
@@ -38,7 +39,6 @@ from gamepad.models.rule import RuleModel
 from gamepad.recording.protocol import SIDES
 
 BEND_COLS = [FEATURE_NAMES.index(f"bend_{f.value}") for f in FINGERS]
-FACING_COL = FEATURE_NAMES.index("facing")
 SCORE_BENT = 0.5
 
 
@@ -52,11 +52,10 @@ class RulePredictor:
     def scores(self, s: SessionData) -> np.ndarray:
         model = RuleModel(Calibration.load(s.folder / "calibration.yaml"))
         out = np.zeros((len(s.X), len(FINGERS)), np.float32)
-        for i, (x, side) in enumerate(zip(s.X, s.side)):
+        for i, (x, side, facing) in enumerate(zip(s.X, s.side, s.facing)):
             feat = HandFeatures(side=str(side), bend={f: float(x[c]) * 100.0
                                                       for f, c in zip(FINGERS, BEND_COLS)},
-                                palm_center=(0.0, 0.0), palm_facing=float(x[FACING_COL]),
-                                scale=1.0)
+                                palm_center=(0.0, 0.0), palm_facing=float(facing), scale=1.0)
             scores = model.predict(feat)
             out[i] = [scores.get(f, 0.0) for f in FINGERS]
         return out
@@ -91,9 +90,9 @@ class Counts:
         return 2 * p * r / (p + r) if p + r > 0 else float("nan")
 
 
-def frame_counts(s: SessionData, scores: np.ndarray) -> dict[str, Counts]:
-    """Confusion counts per finger on trusted rows of unflipped hands."""
-    rows = s.hold & (s.flip == 0)
+def frame_counts(s: SessionData, scores: np.ndarray, flipped: bool = False) -> dict[str, Counts]:
+    """Confusion counts per finger on trusted rows of unflipped (or flipped) hands."""
+    rows = s.hold & (s.flip == int(flipped))
     pred = scores[rows] >= SCORE_BENT
     true = s.y[rows].astype(bool)
     result = {}
@@ -176,7 +175,7 @@ def session_events(s: SessionData, scores: np.ndarray, rules_cfg: dict, palm_cfg
             if r < 0:
                 hand.update(None, {})
             else:
-                feat = SimpleNamespace(palm_facing=float(s.X[r, FACING_COL]))
+                feat = SimpleNamespace(palm_facing=float(s.facing[r]))
                 hand.update(feat, {f: float(scores[r, j]) for j, f in enumerate(FINGERS)})
             state[k] = [hand.fingers[f].state for f in FINGERS]
 
@@ -211,14 +210,15 @@ def session_events(s: SessionData, scores: np.ndarray, rules_cfg: dict, palm_cfg
 class Result:
     model: str
     frame: dict[str, Counts]
+    frame_flipped: dict[str, Counts]  # the same on flipped hands
     events: Events
     per_session: dict[str, tuple[dict[str, Counts], Events]]
 
     def summary(self) -> dict[str, float]:
-        f1s = [c.f1 for c in self.frame.values() if not np.isnan(c.f1)]
         delays = self.events.delays_ms
         return {
-            "macro_f1": float(np.mean(f1s)) if f1s else float("nan"),
+            "macro_f1": macro_f1(self.frame),
+            "macro_f1_flipped": macro_f1(self.frame_flipped),
             "false_per_min": self.events.false_per_min,
             "false_per_min_rest": self.events.false_per_min_rest,
             "miss_rate": self.events.miss_rate,
@@ -227,17 +227,29 @@ class Result:
         }
 
 
+def macro_f1(counts: dict[str, Counts]) -> float:
+    """Mean F1 of the fingers that have one (nan if none has)."""
+    f1s = [c.f1 for c in counts.values() if not np.isnan(c.f1)]
+    return float(np.mean(f1s)) if f1s else float("nan")
+
+
+def _add_counts(total: dict[str, Counts], counts: dict[str, Counts]) -> None:
+    for k, c in counts.items():
+        for name in ("tp", "fp", "fn", "tn"):
+            setattr(total[k], name, getattr(total[k], name) + getattr(c, name))
+
+
 def evaluate(model, sessions: list[SessionData], cfg: dict) -> Result:
     total = {f.value: Counts() for f in FINGERS}
+    total_flipped = {f.value: Counts() for f in FINGERS}
     events = Events()
     per_session = {}
     for s in sessions:
         scores = model.scores(s)
         counts = frame_counts(s, scores)
+        _add_counts(total, counts)
+        _add_counts(total_flipped, frame_counts(s, scores, flipped=True))
         ev = session_events(s, scores, cfg["rules"], cfg["palm"])
-        for k, c in counts.items():
-            for name in ("tp", "fp", "fn", "tn"):
-                setattr(total[k], name, getattr(total[k], name) + getattr(c, name))
         events.merge(ev)
         per_session[s.group] = (counts, ev)
-    return Result(model.name, total, events, per_session)
+    return Result(model.name, total, total_flipped, events, per_session)

@@ -1,6 +1,6 @@
 """MLP finger model: looks at one frame of one hand.
 
-Input: the 69 features of dataset.py. Output: one probability per finger
+Input: the 68 features of dataset.py. Output: one probability per finger
 (thumb..pinky) that it is bent; five independent sigmoids, not a softmax,
 because several fingers can be bent at the same time (multi-label).
 Trained in scripts/train.py, run in numpy (numpy_net.py).

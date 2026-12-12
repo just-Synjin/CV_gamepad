@@ -64,3 +64,28 @@ def test_unpack_only_expected_layout(tmp_path):
     assert (tmp_path / "P02" / "S01_normal" / "meta.yaml").exists()
     assert not (tmp_path.parent / "evil.txt").exists()
     assert any("SKIPPED P03" in m for m in messages)
+
+
+def test_duplicate_zip_never_overwrites_a_session(tmp_path):
+    (tmp_path / "P05" / "S01_normal").mkdir(parents=True)
+    (tmp_path / "P05" / "S01_normal" / "meta.yaml").write_text("first: 1\n")
+    # Two people used P05: the messenger saved the second zip with " (1)".
+    with zipfile.ZipFile(tmp_path / "P05_S01_normal (1).zip", "w") as z:
+        z.writestr("P05/S01_normal/meta.yaml", "second: 1\n")
+    messages = []
+    unpack_zips(tmp_path, log=messages.append)
+    assert (tmp_path / "P05" / "S01_normal" / "meta.yaml").read_text() == "first: 1\n"
+    assert any("SKIPPED" in m for m in messages)
+
+
+def test_old_protocol_version_is_still_checked_against_its_seed(tmp_path):
+    import yaml
+    folder = tmp_path / "P01" / "S01_normal"
+    meta = {"participant": "P01", "camera": {"width": 640, "height": 480, "mirror": True}}
+    writer = SessionWriter(folder, build_protocol(3, version=4), meta, save_images=False)
+    image = np.zeros((480, 640, 3), np.uint8)
+    for i in range(10):
+        writer.add(TrackedFrame(image, i / 30, {}), t=i / 30)
+    writer.close(aborted=False)
+    assert yaml.safe_load((folder / "meta.yaml").read_text())["protocol_version"] == 4
+    assert check_session(folder).errors == []

@@ -1,7 +1,7 @@
 import numpy as np
 
 from gamepad.dataset import FEATURE_NAMES, load_session, shape_features, windows
-from gamepad.recording.protocol import build_protocol
+from gamepad.recording.protocol import PROTOCOL_VERSION, build_protocol
 from gamepad.recording.writer import SessionWriter
 from gamepad.tracking import TrackedFrame, TrackedHand
 
@@ -33,16 +33,39 @@ def test_one_row_per_visible_hand(tmp_path):
     assert s.X.shape == (30 + 28, len(FEATURE_NAMES))
     assert s.y.shape == (58, 5)
     assert (s.side == "L").sum() == 30 and (s.side == "R").sum() == 28
-    assert s.group == "P01/S01_normal" and s.protocol_version == 4
+    assert s.group == "P01/S01_normal" and s.protocol_version == PROTOCOL_VERSION
 
 
-def test_left_hand_is_mirrored_and_scale_free():
+def random_rotation(rng):
+    q, r = np.linalg.qr(rng.normal(size=(3, 3)))
+    q = q * np.sign(np.diag(r))
+    return q if np.linalg.det(q) > 0 else -q  # a turn, not a mirror
+
+
+def same(a, b):
+    return np.allclose(a, b, atol=1e-5)  # float rounding of the normalisation
+
+
+def test_shape_features_ignore_position_size_and_rotation():
     rng = np.random.default_rng(1)
     world = hand_points(rng)
-    right = shape_features(world, "R").reshape(21, 3)
-    left = shape_features(world, "L").reshape(21, 3)
-    assert np.allclose(left[:, 0], -right[:, 0]) and np.allclose(left[:, 1:], right[:, 1:])
-    assert np.allclose(shape_features(world * 3, "R"), shape_features(world, "R"))  # size does not matter
+    base = shape_features(world, "R")
+    assert same(shape_features(world * 3 + 0.5, "R"), base)  # size and position
+    for _ in range(5):
+        assert same(shape_features(world @ random_rotation(rng).T, "R"), base)
+    # Back of the hand to the camera = the hand turned half round its own axis.
+    half_turn = np.diag([-1.0, 1.0, -1.0])
+    assert same(shape_features(world @ half_turn.T, "R"), base)
+    pts = base.reshape(21, 3)
+    assert same(pts[0], 0) and same(pts[9], [0, 1, 0])  # wrist at 0, middle knuckle up
+
+
+def test_left_hand_is_mirrored_into_a_right_one():
+    rng = np.random.default_rng(2)
+    world = hand_points(rng)
+    mirror = np.diag([-1.0, 1.0, 1.0])
+    # A left hand is the mirror image of a right one: it must give the same numbers.
+    assert same(shape_features(world @ mirror, "L"), shape_features(world, "R"))
 
 
 def test_windows_are_causal_and_never_cross_a_lost_hand(tmp_path):

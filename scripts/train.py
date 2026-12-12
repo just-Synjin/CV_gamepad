@@ -21,8 +21,9 @@ there and stops when it no longer improves (early stopping), so the network
 does not learn the training frames by heart (overfitting). The test data is
 used once, at the end, for every model the same.
 
-Training rows: trusted ("hold") frames, flipped hands included (their
-fingers are labelled relaxed, so a hand seen from the back is not a press).
+Training rows: trusted ("hold") frames, flipped hands included. Up to
+protocol 4 a flipped hand always had straight fingers; from protocol 5 on
+fingers are also bent while the hand is flipped (LT/RT + a button).
 
 Saves models/<model>.npz (run in numpy, see models/numpy_net.py) and the
 comparison table to <results_dir>/train_<time>.json.
@@ -87,7 +88,7 @@ def build_cnn1d(keras, n_features: int):
     return keras.Sequential([
         keras.Input((WINDOW, n_features)),
         # Kernel 1: the same small dense layer applied to every frame on its
-        # own, 69 features -> 16 per frame.
+        # own, 68 features -> 16 per frame.
         L.Conv1D(16, 1, activation="relu"),
         # Kernel 5: looks at 5 neighbouring frames at a time, sliding along
         # the window: 15 -> 11 -> 7 positions ("valid": no padding).
@@ -220,12 +221,13 @@ def main() -> None:
     for model in [RulePredictor()] + trained:
         r = evaluate(model, test, cfg)
         results[model.name] = {"summary": r.summary(), "f1": {k: c.f1 for k, c in r.frame.items()},
+                               "f1_flipped": {k: c.f1 for k, c in r.frame_flipped.items()},
                                "false_by_kind": r.events.false_by_kind}
-    print(f"{'':<7}{'macro F1':>9}{'false/min':>10}{'rest/min':>9}{'missed':>8}{'delay ms':>9}   "
+    print(f"{'':<7}{'macro F1':>9}{'flip F1':>8}{'false/min':>10}{'rest/min':>9}{'missed':>8}{'delay ms':>9}   "
           + " ".join(f"{f.value[:5]:>6}" for f in FINGERS))
     for name, res in results.items():
         s = res["summary"]
-        print(f"{name:<7}{s['macro_f1']:>9.2f}{s['false_per_min']:>10.2f}{s['false_per_min_rest']:>9.2f}"
+        print(f"{name:<7}{s['macro_f1']:>9.2f}{s['macro_f1_flipped']:>8.2f}{s['false_per_min']:>10.2f}{s['false_per_min_rest']:>9.2f}"
               f"{s['miss_rate']:>8.0%}{s['delay_ms_median']:>9.0f}   "
               + " ".join(f"{res['f1'][f.value]:>6.2f}" for f in FINGERS))
     for name, res in results.items():
