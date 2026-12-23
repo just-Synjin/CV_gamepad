@@ -3,9 +3,6 @@
 > Documentation licence: [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 > Code licence: Apache 2.0 (see `LICENSE`).
 
-Status: work in progress. Sections marked *(to be written)* are filled in as the
-corresponding modules are reviewed.
-
 ## 1. Overview
 
 A webcam tracks both hands and the program exposes a **virtual Xbox 360
@@ -125,6 +122,7 @@ git. Paths in the config may be absolute to point to a shared partition.
 | `uv run python scripts/run.py ... --log-latency` | also save per-frame stage times to CSV |
 | `uv run python scripts/run.py ... --log-frames` | also save per-frame finger angles, scores and buttons to CSV (`run_..._frames.csv`) |
 | `uv run python scripts/record_dataset.py --participant P03 --condition normal` | record one labelled dataset session (section 6.10) |
+| `uv run python scripts/record_dataset.py --participant P03 --flip-only` | short session (about 3 min): only finger presses on a flipped hand |
 | `uv run python scripts/download_model.py` | fetch the MediaPipe hand model |
 | `uv run python scripts/check_recordings.py [--csv FILE]` | unpack participants' zips and check every session (section 6.10) |
 | `uv run python scripts/evaluate.py --model rule` | metrics of a finger model on the recorded sessions (section 6.11) |
@@ -335,9 +333,8 @@ pipeline has stopped.
 
 ### 6.10 Dataset recording: `recording/`, `scripts/record_dataset.py`
 
-Participants record at home (different cameras and rooms) following
-`docs/participants/instructions_ru.md` (written informally, in the
-author's voice). Participants are pseudonyms `P01`, `P02`,
+Participants record at home (different cameras and rooms).
+Participants are pseudonyms `P01`, `P02`,
 ...; the mapping to real people is kept outside the repository.
 
 - `recording/protocol.py`: the session timeline (~6.6 min, protocol
@@ -388,8 +385,8 @@ hand, `flip_press_agree`). Agreement is not accuracy, the rule model has
 its own errors, but a low value flags swapped hands, a participant lagging
 behind the bar or a shallow calibration. Nothing is deleted.
 
-Splits are by participant, never by frame or segment (section on data in
-`CLAUDE.md`).
+Splits are by participant, never by frame or segment: neighbouring frames
+are almost identical, so a random split would leak test data into training.
 
 On-screen texts of the recording and calibration windows come from
 `ui_text.py` in the language of `ui.language` in `config.yaml` (`ru` by
@@ -422,8 +419,17 @@ the normal relaxed hand moved from 2.2 to 1.2 times the normal spread
 apart); `camera` only drops the facing input and relies on protocol 5 data.
 Leave-one-person-out on 4 people, 3 seeds, unflipped hands only: MLP
 `camera_facing` F1 0.75 and 2.3 false presses per minute, `palm` 0.73 and
-4.5; the flipped-hand comparison needs protocol 5 data
-(`scripts/compare_features.py`, see `docs/runbook_ru.md`). The measured
+4.5. With protocol 5 data (2026-12-23, 6 people, 3 seeds; flipped-hand
+presses exist for 3 of them), MLP:
+
+| Set | F1 | F1, flipped hand | False presses / min |
+|---|---|---|---|
+| `palm` | 0.73 | 0.44 | 3.6 |
+| `camera` | 0.74 | 0.45 | 2.5 |
+| `camera_facing` (used now) | 0.74 | 0.46 | 2.5 |
+
+`camera` and `camera_facing` differ less than the noise between runs
+(`scripts/compare_features.py`). The measured
 palm side is always kept as `SessionData.facing` for the controller and
 the metrics. A saved network stores its column names, so `NumpyNet` knows
 its feature set and the live program computes the same features
@@ -511,7 +517,7 @@ tables in `paths.results_dir`.
    `scripts/compare_features.py` for all people, feature sets and seeds.
 5. Set the chosen `recognition.features`, then
    `uv run python scripts/train.py --final --model mlp cnn1d` for the live
-   program. Step by step (in Russian), with the builds: `docs/runbook_ru.md`.
+   program.
 
 ## 7. Measurement
 
@@ -533,8 +539,27 @@ handed to the driver: camera exposure and transfer, and the game's own
 input handling, are not included. End-to-end latency will be measured with
 a slow-motion phone video showing the hand and the screen.
 
-*(to be written: per-finger metrics, false activation rate in the neutral
-pose, robustness tests.)*
+### 7.1 Recognition quality
+
+`scripts/compare_features.py`, 2026-12-23: 6 people, 18 complete sessions,
+104 minutes. Leave-one-person-out (the tested person is never in training),
+mean over people, for the learned models also over 3 seeds. Learned models
+with the `camera_facing` features:
+
+| Model | F1 | F1, flipped hand* | False presses / min | ... at rest | Missed | Delay ms** |
+|---|---|---|---|---|---|---|
+| rule | 0.62 | 0.33 | 5.5 | 4.1 | 8% | 293 |
+| MLP (live program) | 0.74 | 0.46 | 2.5 | 2.0 | 8% | 291 |
+| 1D-CNN | 0.66 | 0.38 | 3.5 | 2.4 | 10% | 367 |
+
+\* Only 3 people have finger presses on a flipped hand. \*\* From the change
+on the screen to the press, so it includes the person's own reaction.
+
+Limits: only 6 people; the feature set was chosen on the same people it is
+reported for, which makes the numbers slightly optimistic; the effect of
+light and distance was not measured separately; the flipped hand is the
+weak spot. The final model is trained on everybody and has no test set of
+its own.
 
 ## 8. Tests
 

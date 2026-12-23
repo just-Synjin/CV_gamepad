@@ -54,6 +54,10 @@ COMBOS_PER_SESSION = 4
 SHAPES_PER_SESSION = 3
 MOVING_PRESSES = 5
 FLIP_REPEATS = {4: 2, 5: 1}  # palm-only flips: each hand and both, this many times
+# Short extra session (mode "flip"): only presses on a flipped hand.
+FLIP_ROUNDS = 2        # rounds per hand; every finger once per round
+FLIP_REST_S = 8.0      # both hands relaxed, palms to the camera, between the rounds
+MODES = ("full", "flip")
 
 Key = tuple[str, Finger]  # ("R", Finger.INDEX)
 
@@ -133,6 +137,7 @@ class Protocol:
     seed: int
     segments: list[Segment] = field(default_factory=list)
     version: int = PROTOCOL_VERSION
+    mode: str = "full"  # one of MODES
 
     @property
     def duration_s(self) -> float:
@@ -207,6 +212,34 @@ def hand(side: str, straight: tuple[Finger, ...] = ()) -> frozenset[Key]:
     return frozenset((side, f) for f in Finger if f not in straight)
 
 
+def _flip_round(b: _Builder, side: str) -> None:
+    """Every finger of one flipped hand once, in random order. Between the
+    presses the hand stays flipped and relaxed, so the participant does not
+    have to turn it and bend a finger in the same short moment."""
+    flipped = Target(flipped=frozenset({side}))
+    fingers = list(Finger)
+    b.rng.shuffle(fingers)
+    for finger in fingers:
+        b.press(Target(bent=frozenset({(side, finger)}), flipped=flipped.flipped),
+                "flip_single", rest=flipped)
+
+
+def build_flip_protocol(seed: int) -> Protocol:
+    """Short session (about 3 minutes) with presses on a flipped hand only.
+
+    The full session has just one such press per finger. Here the hands take
+    turns, with a rest after every round, so that neither gets tired."""
+    b = _Builder(random.Random(seed))
+    b.add(NEUTRAL, INTRO_S, "intro")
+    b.add(NEUTRAL, FLIP_REST_S, "neutral")
+    sides = list(SIDES)
+    b.rng.shuffle(sides)
+    for side in sides * FLIP_ROUNDS:
+        _flip_round(b, side)
+        b.add(NEUTRAL, FLIP_REST_S, "neutral")
+    return Protocol(seed=seed, segments=b.segments, mode="flip")
+
+
 def build_protocol(seed: int, version: int = PROTOCOL_VERSION) -> Protocol:
     """One session, about 6.5 minutes. Same seed and version -> same timeline.
 
@@ -239,19 +272,11 @@ def build_protocol(seed: int, version: int = PROTOCOL_VERSION) -> Protocol:
         b.press(Target(flipped=flipped), "flip")
 
     if version >= 5:
-        # Every finger of a flipped hand (LT/RT held + a button). One hand at
-        # a time; between the presses it stays flipped and relaxed, so the
-        # participant does not have to turn it and bend a finger in the same
-        # short moment.
+        # Every finger of a flipped hand (LT/RT held + a button), one hand at a time.
         sides = list(SIDES)
         rng.shuffle(sides)
         for side in sides:
-            flipped = Target(flipped=frozenset({side}))
-            fingers = list(Finger)
-            rng.shuffle(fingers)
-            for finger in fingers:
-                b.press(Target(bent=frozenset({(side, finger)}), flipped=flipped.flipped),
-                        "flip_single", rest=flipped)
+            _flip_round(b, side)
 
     # Fists (left, right, both) and a few hand shapes with 3-4 bent fingers.
     fists = [hand("L"), hand("R"), hand("L") | hand("R")]

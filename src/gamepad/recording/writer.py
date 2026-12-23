@@ -13,8 +13,9 @@
 Row i of every file is the same camera frame: this alignment is what lets
 the per-frame models, the sequence models and the CNN train on the same data.
 
-Only hand crops are kept, never the full frame (no face, no room): enough
-for a CNN, much less personal data. --no-images in record_dataset.py turns
+Only hand crops are kept, never the full frame: enough for a CNN, much less
+personal data. A face right behind the hand can still get into a crop, so
+the videos must not be published. --no-images in record_dataset.py turns
 them off completely.
 """
 
@@ -143,6 +144,7 @@ class SessionWriter:
             "crop_size": CROP_SIZE if self.save_images else None,
             "seed": self.protocol.seed,
             "protocol_version": self.protocol.version,
+            "protocol_mode": self.protocol.mode,
             "platform": f"{platform.system()} {platform.release()}",
             "saved": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         })

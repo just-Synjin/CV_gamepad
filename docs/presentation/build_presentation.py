@@ -2,7 +2,7 @@
 
 All numbers are in NUMBERS below: change them there and run again
 (the numbers come from scripts/check_recordings.py and
-scripts/compare_features.py, see docs/runbook_ru.md, step 9).
+scripts/compare_features.py).
 
 Run:  uv run --with python-pptx python docs/presentation/build_presentation.py
 The .pptx can also be edited by hand in LibreOffice Impress or PowerPoint
@@ -21,27 +21,28 @@ from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches, Pt
 
 # ---------------------------------------------------------------------------
-# NUMBERS: update these when the data of all participants is in.
+# NUMBERS: 6 people, data/results/compare_features_20261223_025552.md
 # ---------------------------------------------------------------------------
 NUMBERS = {
-    "people": 4,                 # participants in the dataset
-    "sessions": 10,              # complete sessions (aborted ones not counted)
-    "minutes": 56,               # recorded minutes in those sessions
+    "people": 6,                 # participants in the dataset
+    "sessions": 18,              # complete sessions (aborted ones not counted)
+    "minutes": 104,              # recorded minutes in those sessions
     "seeds": 3,                  # training runs per person and model
     "feature_set": "camera + palm side",  # feature set of the MLP in the results
     # Mean over people (leave-one-person-out) and seeds.
-    "f1": {"Rule": 0.74, "MLP": 0.75, "1D-CNN": 0.65},          # macro F1, palm to camera
-    "false_per_min": {"Rule": 3.3, "MLP": 2.3, "1D-CNN": 4.3},  # false presses per minute
-    "missed": {"Rule": "7%", "MLP": "13%", "1D-CNN": "11%"},    # asked-for presses never made
-    "cnn_seed_spread": "±0.1",   # how much the 1D-CNN's F1 moved between seeds
+    "f1": {"Rule": 0.62, "MLP": 0.74, "1D-CNN": 0.66},          # macro F1, palm to camera
+    "false_per_min": {"Rule": 5.5, "MLP": 2.5, "1D-CNN": 3.5},  # false presses per minute
+    "missed": {"Rule": "8%", "MLP": "8%", "1D-CNN": "10%"},     # asked-for presses never made
+    "delay_ms": {"MLP": 290, "1D-CNN": 370},  # cue -> press, median; includes human reaction
     "latency_median_ms": 29,     # end to end, Windows, run.py --log-latency
     "latency_p95_ms": 38,
-    # Flipped hand (LT/RT held + a finger). Fill in after compare_features.py
-    # with protocol 5 data, e.g. "MLP F1 0.80 with the hand flipped".
-    "flip_result": "measured on the new recordings (protocol 5)",
-    # The participant whose hand style differs (rule vs MLP F1 on him).
-    "outlier_rule_f1": 0.86,
-    "outlier_mlp_f1": 0.69,
+    # Flipped hand (LT/RT held + a finger), macro F1; 3 people have such data.
+    "flip_f1": {"Rule": 0.33, "MLP": 0.46},
+    # P01: rule F1 before and after the session with a tired, half-curled hand
+    # was added to his test data; MLP on the same data (never trained on him).
+    "tired_rule_before": 0.80,
+    "tired_rule_f1": 0.35,
+    "tired_mlp_f1": 0.75,
 }
 AUTHOR = "Bogdan Tiutiushev"
 COURSE = "Computer Vision · FMI, Sofia University · 2026"
@@ -233,7 +234,7 @@ def main() -> None:
              "виртуальный геймпад, 60 раз в секунду. Между агентами почтовый ящик на одно "
              "сообщение: старые кадры выкидываются, задержка не копится. "
              "Раскладка: ладонь в кольце — стик, пальцы — кнопки, перевернуть руку — курок. "
-             "Задержка от кадра до геймпада: медиана 29 мс. [ОБНОВИТЬ, если мерил заново]")
+             "Задержка от кадра до геймпада: медиана 29 мс.")
 
     # 3. Research question and data -----------------------------------------
     s = prs.slides.add_slide(blank)
@@ -267,7 +268,7 @@ def main() -> None:
     notes(s, f"~45 с. Исследовательский вопрос: какой распознаватель даёт лучший компромисс "
              f"между точностью, ложными нажатиями и задержкой, причём на человеке, которого "
              f"система не видела. Данные свои: {n['people']} человек, {n['sessions']} сессий, "
-             f"около {n['minutes']} минут [ОБНОВИТЬ все три]. Программа записи показывает позу и "
+             f"около {n['minutes']} минуты. Программа записи показывает позу и "
              f"полоску обратного отсчёта, поэтому каждый кадр размечен автоматически. "
              f"Тестируем на человеке, которого вообще не было в обучении. Случайное деление "
              f"кадров было бы утечкой данных: соседние кадры почти одинаковые. Сравниваем "
@@ -288,14 +289,12 @@ def main() -> None:
     text(s, 0.6, 6.45, 12.1, 0.8, f"Leave-one-person-out, {n['people']} people, mean of "
          f"{n['seeds']} training runs. MLP features: {n['feature_set']}. Both learned models run "
          f"in plain numpy in under 0.1 ms per hand.", size=13, color=MUTED)
-    notes(s, "~50 с. [ОБНОВИТЬ цифры на графиках и в подписи: NUMBERS в "
-             "build_presentation.py, строки выбранного набора из compare_features.] "
-             "Главный результат. MLP, которая смотрит на один кадр, даёт лучший компромисс: "
-             "F1 не хуже правила, а ложных нажатий меньше. Правило ошибается в основном при "
-             "переворотах ладони, MLP этого почти не делает. Временная 1D-CNN, которая, как я "
-             "ожидал, должна была выиграть, на таком объёме данных проигрывает, и от запуска к "
-             "запуску её F1 гуляет примерно на 0.1. Пропуски у моделей выше, чем у правила: "
-             "это цена меньшего числа ложных нажатий.")
+    notes(s, "~50 с. Главный результат. MLP, которая смотрит на один кадр, даёт лучший "
+             "компромисс: F1 0.74 против 0.62 у правила, ложных нажатий вдвое меньше, а "
+             "пропусков столько же. Почти половина ложных нажатий правила приходится на "
+             "блоки, где рука перевёрнута. Временная 1D-CNN, которая, как я ожидал, должна "
+             "была выиграть, на таком объёме данных проигрывает MLP и по F1, и по ложным "
+             "нажатиям.")
 
     # 5. Lessons -------------------------------------------------------------
     s = prs.slides.add_slide(blank)
@@ -306,16 +305,17 @@ def main() -> None:
          "In the first recordings a flipped hand never had a bent finger, and the palm side "
          "was a model input. The MLP learned \"back of the hand = nothing pressed\": buttons "
          "died while LT/RT was held.",
-         f"Fix: new protocol with presses on a flipped hand + ablation of the features. "
-         f"Result: {n['flip_result']}."),
-        ("P", AMBER, "People hold their hands differently",
-         "One participant spreads the thumb far and bends deeper than anyone else. "
-         f"Rule F1 on him {n['outlier_rule_f1']:.2f} (calibrated to him), MLP "
-         f"{n['outlier_mlp_f1']:.2f} (never saw such a hand).",
-         "Next step: fast per-user adaptation from a few examples."),
-        ("T", BLUE, "Time needs more data",
-         "The temporal 1D-CNN should see how a finger moves, but with this little data it "
-         f"overfits: F1 moves by {n['cnn_seed_spread']} between training runs.",
+         f"Fix: recorded presses on a flipped hand. F1 there: MLP {n['flip_f1']['MLP']:.2f}, "
+         f"rule {n['flip_f1']['Rule']:.2f}. Better, still the weak spot."),
+        ("P", AMBER, "Tired hands curl",
+         "After minutes of play relaxed fingers bend by themselves. The rule keeps its "
+         f"fixed threshold: with one such session its F1 on that person fell from "
+         f"{n['tired_rule_before']:.2f} to {n['tired_rule_f1']:.2f}. The MLP kept {n['tired_mlp_f1']:.2f}.",
+         "Lesson: record tired hands too, as examples of \"not pressed\"."),
+        ("T", BLUE, "Time did not help yet",
+         "The 1D-CNN sees how a finger moves, but loses to the one-frame MLP: F1 "
+         f"{n['f1']['1D-CNN']:.2f} against {n['f1']['MLP']:.2f}, and it reacts about "
+         f"{n['delay_ms']['1D-CNN'] - n['delay_ms']['MLP']} ms later.",
          "Next step: more people, then sequence models again."),
     ]
     for i, (letter, color, head, body, after) in enumerate(cards):
@@ -330,10 +330,11 @@ def main() -> None:
              "раз в данных у перевёрнутой руки пальцы всегда прямые, при перевёрнутой руке "
              "ничего не нажимается. В игре это значит, что при зажатом курке не работают "
              "кнопки. Исправил двумя вещами: новый протокол записи, где пальцы сгибаются на "
-             "перевёрнутой руке, и сравнение наборов признаков. [ОБНОВИТЬ результат: flip F1 "
-             "выбранного набора.] Второй: люди держат руки по-разному. На одном участнике "
-             "правило, откалиброванное под него, лучше сети, отсюда идея быстрой подстройки "
-             "под пользователя. Третий: временной модели нужно больше данных.")
+             "перевёрнутой руке, и сравнение наборов признаков. Кнопки ожили, но F1 там "
+             "0.46: это всё ещё слабое место. Второй: рука устаёт, и расслабленные пальцы "
+             "сами сгибаются. У правила порог фиксированный, и его F1 на этом человеке упал "
+             "с 0.80 до 0.35, а сеть удержала 0.75. Третий: временная модель пока не "
+             "помогла, ей, вероятно, нужно больше данных.")
 
     # 6. Conclusion ----------------------------------------------------------
     s = prs.slides.add_slide(blank)
@@ -345,8 +346,8 @@ def main() -> None:
               ("B", RED, "Count false presses, not only accuracy: they decide whether "
                          "it is playable"),
               ("X", BLUE, "Simple one-frame MLP beats the temporal model on this much data"),
-              ("Y", AMBER, "The data decides: shortcuts and different hands show up only "
-                           "when testing on new people")]
+              ("Y", AMBER, "The data decides: shortcuts and tired hands show up only "
+                           "in realistic recordings")]
     for i, (letter, color, words) in enumerate(points):
         yy = 1.95 + i * 1.0
         button(s, 0.7, yy, 0.65, letter, color, size=22)
@@ -354,7 +355,7 @@ def main() -> None:
     text(s, 0.7, 6.3, 11.9, 0.6, "Live demo  →", size=26, bold=True, font=HEAD, color=GREEN)
     notes(s, "~30 с. Итоги: веб-камеры хватает для играбельного геймпада; ложные нажатия "
              "важнее голой точности; простая MLP на одном кадре на таком объёме данных "
-             "лучше временной модели; и проблемы видны только при тесте на новых людях. "
+             "лучше временной модели; и проблемы видны только на реалистичных записях. "
              "Дальше: подстройка под пользователя и комбо-жесты. Переходим к демо.")
 
     prs.core_properties.author = AUTHOR

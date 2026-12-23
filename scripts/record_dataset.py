@@ -12,7 +12,9 @@ Before the first session of a participant run the calibration with the same
 name:  uv run python scripts/calibrate.py --user P03
 
 Run:  uv run python scripts/record_dataset.py --participant P03 --condition normal
-      [--seed N] [--no-images] [--config config.yaml]
+      [--flip-only] [--seed N] [--no-images] [--config config.yaml]
+--flip-only: short session (about 3 minutes), only finger presses on a flipped
+      hand; the folder is called S.._flip.
 Conditions: normal, lowlight, backlight, far, close, other.
 Keys: SPACE starts, q or Esc stops early (what was recorded is kept, marked aborted).
 """
@@ -31,7 +33,7 @@ import numpy as np
 from gamepad.calibration import calibration_path
 from gamepad.config import DEFAULT_CONFIG, load_config, resolve_path
 from gamepad.overlay import BLACK, GRAY, GREEN, RED, WHITE, YELLOW, draw_hand
-from gamepad.recording.protocol import Protocol, build_protocol
+from gamepad.recording.protocol import Protocol, build_flip_protocol, build_protocol
 from gamepad.recording.writer import SessionWriter, next_session_dir
 from gamepad.tracking import HandTracker
 from gamepad.ui_text import UIText
@@ -134,6 +136,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--participant", required=True, help="pseudonym like P03, never a real name")
     parser.add_argument("--condition", choices=CONDITIONS, default="normal")
+    parser.add_argument("--flip-only", action="store_true",
+                        help="short session: only finger presses on a flipped hand")
     parser.add_argument("--seed", type=int, default=None, help="default: random, saved in meta.yaml")
     parser.add_argument("--no-images", action="store_true", help="do not save hand crops")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -149,9 +153,10 @@ def main() -> None:
                          f"  uv run python scripts/calibrate.py --user {args.participant}")
 
     seed = args.seed if args.seed is not None else random.SystemRandom().randrange(1_000_000)
-    protocol = build_protocol(seed)
+    protocol = build_flip_protocol(seed) if args.flip_only else build_protocol(seed)
     recordings = resolve_path(cfg["paths"]["recordings_dir"])
-    folder = next_session_dir(recordings, args.participant, args.condition)
+    folder = next_session_dir(recordings, args.participant,
+                              "flip" if args.flip_only else args.condition)
     meta = {
         "participant": args.participant,
         "session": folder.name,

@@ -31,7 +31,7 @@ import yaml
 from gamepad.calibration import Calibration
 from gamepad.features import Finger, compute_features
 from gamepad.models.rule import RuleModel
-from gamepad.recording.protocol import PROTOCOL_VERSION, SIDES, build_protocol
+from gamepad.recording.protocol import PROTOCOL_VERSION, SIDES, build_flip_protocol, build_protocol
 
 REQUIRED = ("meta.yaml", "labels.csv", "landmarks.npz")
 MIN_FPS = 20.0
@@ -140,7 +140,10 @@ def check_session(folder: Path) -> Report:
         rep.warnings.append("no calibration.yaml: rule agreement not checked")
 
     try:
-        protocol = build_protocol(int(meta["seed"]), int(meta.get("protocol_version", 0)))
+        if meta.get("protocol_mode", "full") == "flip":  # recordings before the flip mode have no key
+            protocol = build_flip_protocol(int(meta["seed"]))
+        else:
+            protocol = build_protocol(int(meta["seed"]), int(meta.get("protocol_version", 0)))
     except ValueError:  # versions 1-3 cannot be rebuilt any more
         protocol = None
     if protocol is not None:

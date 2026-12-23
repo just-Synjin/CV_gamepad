@@ -89,3 +89,17 @@ def test_old_protocol_version_is_still_checked_against_its_seed(tmp_path):
     writer.close(aborted=False)
     assert yaml.safe_load((folder / "meta.yaml").read_text())["protocol_version"] == 4
     assert check_session(folder).errors == []
+
+
+def test_flip_session_is_checked_against_its_own_timeline(tmp_path):
+    import yaml
+    from gamepad.recording.protocol import build_flip_protocol
+    folder = tmp_path / "P01" / "S01_flip"
+    protocol = build_flip_protocol(3)
+    writer = SessionWriter(folder, protocol, {"participant": "P01"}, save_images=False)
+    frame = TrackedFrame(np.zeros((480, 640, 3), np.uint8), 0.0, {})
+    for i in range(int(protocol.duration_s * 10)):
+        writer.add(frame, i / 10)
+    writer.close(aborted=False)
+    assert yaml.safe_load((folder / "meta.yaml").read_text())["protocol_mode"] == "flip"
+    assert check_session(folder).errors == []

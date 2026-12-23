@@ -24,7 +24,7 @@ always having straight fingers (protocol <= 4), the MLP learned "back of
 the hand to the camera = nothing bent" and the buttons died while LT/RT was
 held. "palm" removes the difference between front and back by rotation,
 "camera" only removes the facing input; protocol 5 adds bent fingers on
-flipped hands. Which set is best is measured, see docs/runbook_ru.md.
+flipped hands. Which set is best is measured (scripts/compare_features.py).
 The measured palm side is always kept in SessionData.facing, for the
 controller and the metrics.
 

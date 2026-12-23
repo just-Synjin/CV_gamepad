@@ -1,6 +1,6 @@
 from gamepad.features import Finger
 from gamepad.recording.protocol import (NEUTRAL, TRANSITION_S, Target, all_keys,
-                                        build_protocol)
+                                        build_flip_protocol, build_protocol)
 
 
 def test_same_seed_same_timeline_other_seed_differs():
@@ -92,3 +92,13 @@ def test_fists_are_in_every_session():
     assert hand("L") in fists and hand("R") in fists
     shapes = [seg.target.bent for seg in p.segments if seg.kind == "shape" and seg.target.bent]
     assert len(shapes) == 3 and all(3 <= len(b) <= 4 for b in shapes)
+
+
+def test_flip_session_is_short_and_bends_every_finger_twice_on_a_flipped_hand():
+    p = build_flip_protocol(6)
+    assert p.mode == "flip" and p.segments == build_flip_protocol(6).segments
+    assert 150 < p.duration_s < 210
+    presses = [seg.target for seg in p.segments if seg.target.bent]
+    keys = [key for t in presses for key in t.bent]
+    assert sorted(keys) == sorted(all_keys() * 2)
+    assert all({side for side, _ in t.bent} == set(t.flipped) for t in presses)
