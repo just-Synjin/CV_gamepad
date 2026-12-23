@@ -31,6 +31,10 @@ MODEL_FILES = ["hand_landmarker.task", "mlp.npz"]
 
 README = """Gesture Gamepad: a virtual Xbox controller driven by your hands (webcam).
 
+Before the first start (Linux):
+  The program needs access to /dev/uinput: install the package steam-devices,
+  then log out and back in. Start ./GestureGamepad from a terminal.
+
 Before the first start (Windows):
   Install the ViGEmBus driver (virtual gamepad support):
   https://github.com/nefarius/ViGEmBus/releases  -> ViGEmBus_*.exe
@@ -43,6 +47,8 @@ Start:
        left hand:  index/middle/ring/little = D-pad up/down/left/right, thumb = LB
        right hand: index/middle/ring/little = A/B/X/Y, thumb = RB
        back of the hand to the camera = LT / RT
+       fist = stick click (L3 / R3)
+       V sign, held for a moment: left hand = Select, right hand = Start
   3. r = place the rings again, q or Esc = quit.
   The virtual controller exists only while the program runs.
 

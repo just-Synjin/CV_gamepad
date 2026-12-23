@@ -37,6 +37,84 @@ class Hysteresis:
         self.state = False
 
 
+# Whole-hand shapes that can have a button of their own -> the bent fingers.
+SHAPE_FINGERS = {
+    "fist": frozenset(Finger),
+    "v_sign": frozenset(Finger) - {Finger.INDEX, Finger.MIDDLE},
+}
+
+
+class ShapeLayer:
+    """Decides whether bent fingers mean finger buttons or one shape button.
+
+    A fist is five bent fingers, so without this layer it would press all
+    five finger buttons instead of L3/R3. The rules:
+    - The bent fingers form a shape for its hold time: the shape button is
+      pressed, the finger buttons of this hand are released.
+    - The fingers of a closing hand do not arrive together. If a finger is
+      about to press while at least CLOSING_FINGERS fingers are already on
+      their way (score >= closing_score), its button waits up to wait_s for
+      the shape. A finger bent on its own is pressed at once, without delay.
+    - After a shape the fingers that are still bent stay mute until they
+      straighten, so opening the hand presses nothing.
+    """
+
+    CLOSING_FINGERS = 3
+    RELEASE_FINGERS = 2  # a shape ends when this many of its fingers are straight:
+                         # one flickering finger must not click the button twice
+
+    def __init__(self, buttons: dict[str, Button], cfg: dict) -> None:
+        self.shapes = {SHAPE_FINGERS[name]: (button, cfg["hold_s"][name])
+                       for name, button in buttons.items()}
+        self.closing_score = cfg["closing_score"]
+        self.wait_s = cfg["wait_s"]
+        self.reset()
+
+    def reset(self) -> None:
+        self.passed: set[Finger] = set()   # fingers whose buttons are pressed
+        self.muted: set[Finger] = set()    # bent since a shape: no button until straight
+        self.active: frozenset[Finger] | None = None  # shape whose button is pressed
+        self._match: frozenset[Finger] | None = None
+        self._match_since = 0.0
+        self._wait_since: float | None = None
+
+    @property
+    def button(self) -> Button | None:
+        return self.shapes[self.active][0] if self.active is not None else None
+
+    def update(self, bent: frozenset[Finger], scores: dict[Finger, float], palm: bool,
+               t: float) -> None:
+        """bent: fingers whose switch is on; palm: the palm faces the camera
+        (shapes count only then); t: time of the frame in seconds."""
+        self.passed &= bent
+        self.muted &= bent
+        if self.active is not None and (
+                not palm or len(self.active - bent) >= self.RELEASE_FINGERS):
+            self.active = None
+        match = bent if palm and bent in self.shapes else None
+        if match != self._match:
+            self._match, self._match_since = match, t
+        if self.active is None and match is not None \
+                and t - self._match_since >= self.shapes[match][1]:
+            self.active = match
+        if self.active is not None:
+            self.passed.clear()
+            self.muted = set(bent)
+            self._wait_since = None
+            return
+        new = bent - self.passed - self.muted
+        if not new:
+            self._wait_since = None
+            return
+        if self._wait_since is None:
+            self._wait_since = t
+        closing = sum(s >= self.closing_score for s in scores.values()) >= self.CLOSING_FINGERS
+        if match is not None or (palm and closing and t - self._wait_since < self.wait_s):
+            return  # maybe a shape: these fingers wait
+        self.passed |= new
+        self._wait_since = None
+
+
 @dataclass(frozen=True)
 class HandView:
     """Read-only copy of a HandController for the debug window.
@@ -51,6 +129,7 @@ class HandView:
     flip_button: Button
     flip_on: bool
     edge_on: bool
+    shape_button: Button | None = None  # pressed by a whole-hand shape
 
 
 @dataclass(frozen=True)
@@ -65,11 +144,14 @@ class RingView:
 
 
 class HandController:
-    """Buttons of one hand: one switch per finger plus the palm flip."""
+    """Buttons of one hand: one switch per finger, the palm flip and, if
+    configured, whole-hand shapes."""
 
     def __init__(self, finger_buttons: dict[Finger, Button], flip_button: Button,
-                 rules_cfg: dict, palm_cfg: dict) -> None:
+                 rules_cfg: dict, palm_cfg: dict, shape_buttons: dict[str, Button] | None = None,
+                 shapes_cfg: dict | None = None) -> None:
         self.finger_buttons = finger_buttons
+        self.shapes = ShapeLayer(shape_buttons, shapes_cfg) if shape_buttons else None
         self.flip_button = flip_button
         self.fingers = {f: Hysteresis(rules_cfg["press_at"], rules_cfg["release_at"])
                         for f in finger_buttons}
@@ -78,7 +160,9 @@ class HandController:
         self.edge_zone = palm_cfg["edge_zone"]
         self.edge_on = False  # for the debug view
 
-    def update(self, feat: HandFeatures | None, scores: dict[Finger, float]) -> set[Button]:
+    def update(self, feat: HandFeatures | None, scores: dict[Finger, float],
+               timestamp: float = 0.0) -> set[Button]:
+        """timestamp (seconds) is only needed when shapes are configured."""
         if feat is None or not scores:
             # Hand lost or not calibrated: release everything. A button that
             # stays pressed while nobody controls it is worse than a missed one.
@@ -90,7 +174,15 @@ class HandController:
             for finger, switch in self.fingers.items():
                 switch.update(scores[finger])
         # When edge-on the switches are not updated: each keeps its state.
-        pressed = {self.finger_buttons[f] for f, s in self.fingers.items() if s.state}
+        bent = frozenset(f for f, s in self.fingers.items() if s.state)
+        if self.shapes is None:
+            pressed = {self.finger_buttons[f] for f in bent}
+        else:
+            if not self.edge_on:
+                self.shapes.update(bent, scores, palm=not flipped, t=timestamp)
+            pressed = {self.finger_buttons[f] for f in self.shapes.passed}
+            if self.shapes.button is not None:
+                pressed.add(self.shapes.button)
         if flipped:
             pressed.add(self.flip_button)
         return pressed
@@ -98,16 +190,20 @@ class HandController:
     def view(self) -> HandView:
         return HandView(
             finger_buttons=dict(self.finger_buttons),
-            finger_on={f: s.state for f, s in self.fingers.items()},
+            finger_on={f: (s.state if self.shapes is None else f in self.shapes.passed)
+                       for f, s in self.fingers.items()},
             flip_button=self.flip_button,
             flip_on=self.flip.state,
             edge_on=self.edge_on,
+            shape_button=self.shapes.button if self.shapes is not None else None,
         )
 
     def reset(self) -> None:
         for switch in self.fingers.values():
             switch.reset()
         self.flip.reset()
+        if self.shapes is not None:
+            self.shapes.reset()
         self.edge_on = False
 
 
@@ -211,6 +307,10 @@ class GamepadController:
                 flip_button=Button(controls["palm_flip"][side]),
                 rules_cfg=cfg["rules"],
                 palm_cfg=cfg["palm"],
+                # A config without shapes (older builds) works as before.
+                shape_buttons={name: Button(b) for name, b in
+                               controls.get("shapes", {}).get(side, {}).items()},
+                shapes_cfg=cfg.get("shapes"),
             )
             for side in ("L", "R")
         }
@@ -221,7 +321,7 @@ class GamepadController:
         pressed: set[Button] = set()
         sticks = {}
         for side, hand in self.hands.items():
-            hand_pressed = hand.update(features.get(side), scores.get(side, {}))
+            hand_pressed = hand.update(features.get(side), scores.get(side, {}), timestamp)
             pressed |= hand_pressed
             sticks[side] = self.sticks[side].update(features.get(side), timestamp,
                                                     idle=not hand_pressed)

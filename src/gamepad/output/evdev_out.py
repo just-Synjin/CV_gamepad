@@ -24,10 +24,14 @@ BUTTON_CODES = {
     Button.Y: ecodes.BTN_WEST,
     Button.LB: ecodes.BTN_TL,
     Button.RB: ecodes.BTN_TR,
+    Button.L3: ecodes.BTN_THUMBL,
+    Button.R3: ecodes.BTN_THUMBR,
+    Button.START: ecodes.BTN_START,
+    Button.SELECT: ecodes.BTN_SELECT,
 }
-# Not used yet, but a real Xbox pad has them; declaring them helps SDL
+# Not used, but a real Xbox pad has the guide button; declaring it helps SDL
 # recognise the device as a full gamepad.
-EXTRA_KEYS = [ecodes.BTN_START, ecodes.BTN_SELECT, ecodes.BTN_MODE, ecodes.BTN_THUMBL, ecodes.BTN_THUMBR]
+EXTRA_KEYS = [ecodes.BTN_MODE]
 
 
 def _stick_axis(value: float) -> int:

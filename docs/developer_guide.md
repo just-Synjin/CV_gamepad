@@ -24,8 +24,10 @@ be played with hand gestures and no controller hardware.
 | Little | D-pad right | Y |
 | Thumb | LB | RB |
 | Back of hand to camera | LT | RT |
+| Fist | L3 (stick click) | R3 (stick click) |
+| V sign (index and middle straight) | Select | Start |
 
-The finger-to-button layout lives in `config.yaml` (`controls`).
+The finger-to-button and shape layout lives in `config.yaml` (`controls`).
 
 Research question: which gesture-recognition approach gives the best
 trade-off between accuracy, false activations and latency for real-time game
@@ -226,6 +228,19 @@ must be chosen per model for a fair comparison.
 - `HandController`: one switch per finger plus the palm flip (on `−facing`).
   Hand lost or not calibrated → all its buttons released (fail-safe).
   Within `edge_zone` the finger switches keep their state.
+- `ShapeLayer`: whole-hand shapes (`controls.shapes`, palm to the camera
+  only). When the bent fingers form a shape for `shapes.hold_s`, its button
+  replaces the finger buttons of that hand; fingers still bent afterwards
+  stay mute until they straighten. The fingers of a closing hand do not
+  arrive together, so a finger button waits up to `shapes.wait_s`, but only
+  while at least 3 fingers score above `shapes.closing_score`: a finger bent
+  on its own is not delayed. Replayed on the recordings with models that
+  never saw the person: 59 of 64 fists and 9 of 10 V signs recognised (few
+  V signs, so a rough estimate); unwanted finger presses during fists fell
+  from 307 to 26; single presses found 485 instead of 491 of 534, on average
+  6 ms later; 35 unasked R3/L3 presses in 104 minutes, 15 of them in the
+  blocks that ask for fists and shapes. The metrics in section 7 are
+  measured before this layer.
 - `OneEuroFilter` (Casiez, Roussel, Vogel, CHI 2012): exponential smoothing
   whose cutoff frequency grows with the (smoothed) speed:
   `cutoff = min_cutoff + beta·|speed|`. Strong smoothing at rest removes
@@ -247,7 +262,7 @@ releases its buttons; there is no minimum press duration.
 
 The protocol between agents. All messages are frozen dataclasses.
 
-- `Button` (`StrEnum`): the 12 digital inputs; triggers are digital in this
+- `Button` (`StrEnum`): the 16 digital inputs; triggers are digital in this
   version. `Stick` = `(x, y)`, each in `[-1, 1]`, x right, y up (Xbox
   convention).
 - `GamepadState`: the **full** state at one moment (sticks and the set of

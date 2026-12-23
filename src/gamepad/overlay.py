@@ -73,6 +73,8 @@ def draw_hand_panel(canvas, x0: int, side: str, feat: HandFeatures | None,
     y += 24
     put_text(canvas, f"{hand.flip_button.value}: {'ON' if hand.flip_on else 'off'}", (x0, y), 0.5,
              GREEN if hand.flip_on else GRAY, 2 if hand.flip_on else 1)
+    if hand.shape_button is not None:
+        put_text(canvas, hand.shape_button.value, (x0 + 110, y), 0.6, GREEN, 2)
     y += 30
     if ring.center is None:
         put_text(canvas, f"stick: hold still {ring.place_progress:4.0%}", (x0, y), 0.5, YELLOW, 1)

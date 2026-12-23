@@ -37,6 +37,10 @@ class Button(StrEnum):
     DPAD_DOWN = "DPAD_DOWN"
     DPAD_LEFT = "DPAD_LEFT"
     DPAD_RIGHT = "DPAD_RIGHT"
+    L3 = "L3"          # left stick click
+    R3 = "R3"          # right stick click
+    START = "START"    # "Menu" on newer pads
+    SELECT = "SELECT"  # "Back" / "View"
 
 
 Stick = tuple[float, float]
